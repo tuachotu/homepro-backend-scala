@@ -101,6 +101,10 @@ Use an existing local HomePro test schema including notes, home ownership and th
 
 **Required:**
 ```bash
+# Local photo storage (uses the existing AWS credential chain)
+export HOME_PRO_ENV=local
+export HOME_PRO_S3_BUCKET=homepro-photos-dev-us-east-1
+
 # Database Configuration (Required)
 export HOME_PRO_DB_USER="your_postgresql_username"
 export HOME_PRO_DB_PASSWORD="your_postgresql_password"
@@ -121,6 +125,12 @@ export HOME_PRO_DB_CONNECTION_TIMEOUT="30000"
 export HOME_PRO_DB_IDLE_TIMEOUT="600000"
 export HOME_PRO_DB_MAX_LIFETIME="1800000"
 ```
+
+### Photo storage startup check
+
+Local mode is the default. The service checks the effective bucket before starting Akka and when constructing the S3 service. A missing local bucket, an unexpected bucket or an unknown environment stops startup. Uploads, presigned reads and deletes share the validated bucket in us-east-1. AWS credential resolution is unchanged. This check does not restrict the credentials themselves.
+
+Run `sbt "Test/runMain com.tuachotu.PhotoBucketTest"` to test the configuration without AWS access. Start a new shell or reload your exports and launch a fresh sbt process after changing the settings. Confirm the startup message names the development bucket before testing photos. Existing photo records contain relative keys, so an object must exist in the selected bucket to be readable. No photos are copied automatically.
 
 ### 4. Build and Run
 
@@ -304,6 +314,9 @@ CMD ["java", "-jar", "app.jar"]
 
 ```bash
 # Production environment variables
+# Required before deploying this build. Leave HOME_PRO_S3_BUCKET unset
+# to use the existing production bucket in prod mode.
+export HOME_PRO_ENV=prod
 export HOME_PRO_DB_URL="jdbc:postgresql://prod-postgres:5432/homepro"
 export HOME_PRO_DB_USER="prod_user"
 export HOME_PRO_DB_PASSWORD="secure_password"
