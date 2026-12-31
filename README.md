@@ -72,27 +72,39 @@ com.tuachotu
 
 ---
 
+## Local onboarding checks
+
+With JDK 11 and sbt 1.10.1, run the following from the repository root.
+
+```bash
+sbt compile test "Test/runMain com.tuachotu.OnboardingTest"
+```
+
+The explicit test main runs Akka HTTP in process. Every run starts with an AD operator, two HO users and empty property storage. It supplies synthetic verified identities and repository results, registers another homeowner, checks subsequent login, and tests isolation, validation and conflicts. It requires no database, cloud credentials or running server. The initial build downloads dependencies.
+
+See [SPEC.md](SPEC.md) for contracts and [the task record](tasks/030-admin-onboarding.md) for verification limits.
+
 ## 🚀 Quick Start
 
 ### 1. Clone the Repository
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/tuachotu/homepro-backend-scala.git
 cd homepro-backend-scala
 ```
 
-### 2. Set Up PostgreSQL Database
+### 2. Use an isolated PostgreSQL database
 
-```bash
-# Create database and tables
-createdb homepro
-psql -d homepro -f schema.sql
-```
+Use an existing local HomePro test schema including notes, home ownership and the AD and HO roles. A preassigned administrator and two separate homeowner identities are needed for manual role checks. This repository does not ship a schema installer. Never point the collection at production.
 
 ### 3. Configure Environment Variables
 
 **Required:**
 ```bash
+# Local photo storage (uses the existing AWS credential chain)
+export HOME_PRO_ENV=local
+export HOME_PRO_S3_BUCKET=homepro-photos-dev-us-east-1
+
 # Database Configuration (Required)
 export HOME_PRO_DB_USER="your_postgresql_username"
 export HOME_PRO_DB_PASSWORD="your_postgresql_password"
@@ -114,6 +126,12 @@ export HOME_PRO_DB_IDLE_TIMEOUT="600000"
 export HOME_PRO_DB_MAX_LIFETIME="1800000"
 ```
 
+### Photo storage startup check
+
+Local mode is the default. The service checks the effective bucket before starting Akka and when constructing the S3 service. A missing local bucket, an unexpected bucket or an unknown environment stops startup. Uploads, presigned reads and deletes share the validated bucket in us-east-1. AWS credential resolution is unchanged. This check does not restrict the credentials themselves.
+
+Run `sbt "Test/runMain com.tuachotu.PhotoBucketTest"` to test the configuration without AWS access. Start a new shell or reload your exports and launch a fresh sbt process after changing the settings. Confirm the startup message names the development bucket before testing photos. Existing photo records contain relative keys, so an object must exist in the selected bucket to be readable. No photos are copied automatically.
+
 ### 4. Build and Run
 
 ```bash
@@ -124,7 +142,7 @@ sbt compile
 sbt run
 ```
 
-The server will start on `http://localhost:2101`
+The server will start on `http://localhost:2107`
 
 ---
 
@@ -148,7 +166,7 @@ database {
 }
 
 server {
-  port = 2101
+  port = 2107
 }
 
 firebase {
@@ -175,12 +193,11 @@ All tables support soft deletion with `deleted_at` timestamps.
 
 ## 🔌 API Endpoints
 
-### User Management
-- `GET /users` - List all users
-- `GET /users/{id}` - Get user by ID
-- `POST /users` - Create new user
-- `PUT /users/{id}` - Update user
-- `DELETE /users/{id}` - Soft delete user
+### Users and homes
+
+Login requires an active application account. A valid Firebase identity alone receives 403 until an administrator registers it through `POST /api/users`. A deleted account also receives 403. Login never creates users, restores accounts or assigns roles.
+
+See [the onboarding API](SPEC.md) for GET and POST under `/api/users` and `/api/homes`, login and user detail. The companion collection is `HomePro_API.postman_collection.json` in `tuachotu/HomrProPostmanCollection`. Follow its local onboarding instructions for the administrator and homeowner tokens. Manual calls require a test Firebase project, permission to look up users and a writable test database.
 
 ### Support Requests
 - `GET /support-requests` - List support requests
@@ -189,10 +206,8 @@ All tables support soft deletion with `deleted_at` timestamps.
 - `PUT /support-requests/{id}/status` - Update request status
 - `PUT /support-requests/{id}/assign` - Assign expert
 
-### Role Management
-- `GET /roles` - List all roles
-- `POST /users/{id}/roles` - Assign role to user
-- `DELETE /users/{id}/roles/{roleId}` - Remove role from user
+### Role management
+Role assignments are managed outside the onboarding API.
 
 ---
 
@@ -299,6 +314,9 @@ CMD ["java", "-jar", "app.jar"]
 
 ```bash
 # Production environment variables
+# Required before deploying this build. Leave HOME_PRO_S3_BUCKET unset
+# to use the existing production bucket in prod mode.
+export HOME_PRO_ENV=prod
 export HOME_PRO_DB_URL="jdbc:postgresql://prod-postgres:5432/homepro"
 export HOME_PRO_DB_USER="prod_user"
 export HOME_PRO_DB_PASSWORD="secure_password"

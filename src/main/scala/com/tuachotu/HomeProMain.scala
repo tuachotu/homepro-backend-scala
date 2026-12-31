@@ -29,11 +29,13 @@ given CommandLineParser.FromString[Array[String]] with {
 }
 object HomeProMain {
   @main def main(args: Array[String]): Unit = {
+    val photoBucket = ConfigUtil.photoBucket
     implicit val system: ActorSystem = ActorSystem("homepro-system")
     implicit val ec: ExecutionContextExecutor = system.dispatcher
     implicit val materializer: Materializer = Materializer(system)
 
     implicit  val logger: Logger = LoggerUtil.getLogger(getClass)
+    logger.info(s"Photo storage bucket: $photoBucket")
     // Add all the routes here
     val userController = new UserController()
     val supportRequestController = new SupportRequestController()

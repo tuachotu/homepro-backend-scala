@@ -70,63 +70,19 @@ class HomeRepository()(implicit ec: ExecutionContext) {
     DatabaseConnection.executeQuerySingle(sql, homeId)(extractHome)
   }
 
-  def createHome(home: Home): Future[Home] = {
-    val sql = """
-      INSERT INTO homes (id, address, name, is_primary, metadata, created_at, created_by, updated_at, updated_by)
-      VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)
-    """
-    
-    val params = List(
-      home.id,
-      home.address.orNull,
-      home.name.orNull,
-      home.isPrimary,
-      home.metadata,
-      Timestamp.valueOf(home.createdAt),
-      home.createdBy,
-      Timestamp.valueOf(home.updatedAt),
-      home.updatedBy.orNull
-    )
-
-    DatabaseConnection.executeUpdate(sql, params*).map { rowsAffected =>
-      if (rowsAffected == 0) {
-        throw new RuntimeException("Failed to create home")
-      }
-      logger.info(s"Successfully created home ${home.id}")
-      home
-    }
-  }
-
-  def createHomeOwnership(homeId: UUID, userId: UUID, role: String): Future[Unit] = {
-    val sql = """
+  def createOwnedHome(home: Home, owner: UUID): Future[Boolean] =
+    DatabaseConnection.lockedUpdate("home:" + owner, """
+      WITH created AS (
+        INSERT INTO homes (id, address, name, is_primary, metadata, created_at, created_by, updated_at, updated_by)
+        SELECT ?::uuid, ?, ?, ?, ?::jsonb, ?, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM home_owners WHERE user_id = ?)
+        RETURNING id
+      )
       INSERT INTO home_owners (home_id, user_id, role, added_at)
-      VALUES (?, ?, ?, ?)
-    """
-    
-    val params = List(
-      homeId,
-      userId,
-      role,
-      Timestamp.valueOf(LocalDateTime.now())
-    )
-
-    DatabaseConnection.executeUpdate(sql, params*).map { rowsAffected =>
-      if (rowsAffected == 0) {
-        throw new RuntimeException("Failed to create home ownership")
-      }
-      logger.info(s"Successfully created home ownership for user $userId on home $homeId with role $role")
-    }
-  }
-
-  def countHomesByUserId(userId: UUID): Future[Int] = {
-    val sql = """
-      SELECT COUNT(*)
-      FROM home_owners
-      WHERE user_id = ?
-    """
-
-    DatabaseConnection.executeQuerySingle(sql, userId)(rs => rs.getInt(1)).map(_.getOrElse(0))
-  }
+      SELECT id, ?, 'owner', now() FROM created
+    """, home.id, home.address.orNull, home.name.orNull, home.isPrimary, home.metadata,
+      Timestamp.valueOf(home.createdAt), home.createdBy, Timestamp.valueOf(home.updatedAt),
+      home.updatedBy.orNull, owner, owner).map(_ == 1)
 
   def checkUserHomeAccess(userId: UUID, homeId: UUID): Future[Option[String]] = {
     val sql = """

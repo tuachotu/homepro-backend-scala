@@ -12,7 +12,7 @@ import scala.concurrent.{ExecutionContext, Future}
 
 class PhotoService(
   photoRepository: PhotoRepository,
-  s3Service: S3Service
+  s3Service: => S3Service
 )(implicit ec: ExecutionContext) {
   
   implicit private val logger: Logger = LoggerUtil.getLogger(getClass)

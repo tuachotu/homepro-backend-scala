@@ -49,4 +49,15 @@ object FirebaseAuthHandler {
       }
     }
   }
+
+  // Never create credentials or link accounts by unverified contact information.
+  def lookup(uid: String)(implicit ec: ExecutionContext): Future[Option[Map[String, Any]]] =
+    Future(scala.concurrent.blocking {
+      val account = FirebaseAuth.getInstance().getUser(uid)
+      Option.unless(account.isDisabled)(Map("name" -> account.getDisplayName,
+        "email" -> account.getEmail, "phone_number" -> account.getPhoneNumber))
+    }).recover {
+      case e: FirebaseAuthException if e.getAuthErrorCode ==
+        com.google.firebase.auth.AuthErrorCode.USER_NOT_FOUND => None
+    }
 }

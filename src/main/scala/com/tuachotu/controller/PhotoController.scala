@@ -6,7 +6,7 @@ import akka.http.scaladsl.model._
 import akka.http.scaladsl.model.{StatusCodes, Multipart}
 import com.tuachotu.service.{PhotoService, S3Service, UserService}
 import com.tuachotu.repository.{PhotoRepository, UserRepository}
-import com.tuachotu.model.response.{PhotoResponse, PhotoResponseProtocol, PhotoUploadResponse, PhotoUploadResponseProtocol}
+import com.tuachotu.model.response.{PhotoResponseProtocol, PhotoUploadResponse, PhotoUploadResponseProtocol}
 import com.tuachotu.util.{FirebaseAuthHandler, LoggerUtil, UnauthorizedAccessException, UserNotFoundException}
 import com.tuachotu.util.LoggerUtil.Logger
 import spray.json._
@@ -20,12 +20,13 @@ import scala.concurrent.{ExecutionContext, Future}
 import scala.util.{Failure, Success, Try}
 import akka.stream.Materializer
 
-class PhotoController()(implicit ec: ExecutionContext, mat: Materializer) {
+class PhotoController(private val access: AccountAccess, photoRepository: PhotoRepository)
+    (implicit ec: ExecutionContext, mat: Materializer) {
+  def this()(implicit ec: ExecutionContext, mat: Materializer) = this(AccountAccess.live, new PhotoRepository())
   implicit private val logger: Logger = LoggerUtil.getLogger(getClass)
   
-  private val photoRepository = new PhotoRepository()
   private val userRepository = new UserRepository()
-  private val s3Service = new S3Service()
+  private lazy val s3Service = new S3Service()
   private val photoService = new PhotoService(photoRepository, s3Service)
   private val userService = new UserService(userRepository)
 
@@ -46,296 +47,52 @@ class PhotoController()(implicit ec: ExecutionContext, mat: Materializer) {
     )
     .withAllowCredentials(true)
 
-  def photosRoute: Route = cors(corsSettings) {
-    path("api" / "photos") {
-      get {
-        // Log incoming request
-        logger.info("GET /api/photos request received")
-        
-        optionalHeaderValueByName("Authorization") {
-          case Some(authHeader) if authHeader.startsWith("Bearer ") =>
-            val token = authHeader.substring(7)
-            
-            parameters("homeId".optional, "homeItemId".optional) { (homeIdOpt, homeItemIdOpt) =>
-              
-              logger.info("GET /api/photos - Processing with auth token", 
-                "homeId", homeIdOpt.getOrElse("not_provided"),
-                "homeItemId", homeItemIdOpt.getOrElse("not_provided"))
-              
-              val result = for {
-                // Validate Firebase token
-                claims <- FirebaseAuthHandler.validateTokenAsync(token).flatMap {
-                  case Right(claims) => Future.successful(claims)
-                  case Left(_) => Future.failed(new UnauthorizedAccessException)
+  // Authorize before any photo fetch, upload or signed URL generation.
+  private def withPhotoTarget(run: (UUID, Boolean, UUID) => Future[HttpResponse]): Route =
+    parameterSeq { query =>
+      access.authenticated() { actor =>
+        val user = actor.user.id
+        query match {
+          case Seq((key, raw)) if key == "homeId" || key == "homeItemId" =>
+            access.uuid(raw) match {
+              case None => Future.successful(access.invalid)
+              case Some(id) =>
+                val item = key == "homeItemId"
+                val allowed = if (item) photoRepository.checkUserOwnsPhotoViaHomeItem(id, user)
+                              else photoRepository.checkUserOwnsPhotoViaHome(id, user)
+                allowed.flatMap { granted =>
+                  if (granted) run(id, item, user) else Future.successful(access.denied)
                 }
-                firebaseId = claims.getOrElse("user_id", "").asInstanceOf[String]
-                
-                // Get user from Firebase ID
-                requestingUserOpt <- userService.findByFirebaseId(firebaseId)
-                requestingUser <- requestingUserOpt match {
-                  case Some(user) => Future.successful(user)
-                  case None => Future.failed(new UserNotFoundException("User not found"))
-                }
-                
-                // Process photos based on parameters
-                photos <- processPhotoRequest(homeIdOpt, homeItemIdOpt, requestingUser.id)
-              } yield photos
-              
-              onComplete(result) {
-                case Success(photos) =>
-                  val responseJson = photos.toJson.compactPrint
-                  logger.info("GET /api/photos - Success response", 
-                    "photoCount", photos.length,
-                    "status", StatusCodes.OK.intValue,
-                    "responseSize", responseJson.length)
-                  complete(HttpResponse(
-                    status = StatusCodes.OK,
-                    entity = HttpEntity(ContentTypes.`application/json`, responseJson)
-                  ))
-                case Failure(exception) =>
-                  val errorStatus = exception match {
-                    case _: UserNotFoundException => StatusCodes.NotFound
-                    case _: UnauthorizedAccessException => StatusCodes.Unauthorized
-                    case _: IllegalArgumentException => StatusCodes.BadRequest
-                    case _ => StatusCodes.InternalServerError
-                  }
-                  val errorMsg = exception.getMessage
-                  logger.error("GET /api/photos - Error response", 
-                    exception,
-                    "error", errorMsg,
-                    "status", errorStatus.intValue)
-                  complete(HttpResponse(
-                    status = errorStatus,
-                    entity = HttpEntity(ContentTypes.`application/json`, 
-                      s"""{\"error\": \"$errorMsg\"}""")
-                  ))
-              }
             }
-            
-          case _ =>
-            val errorMsg = "Missing or invalid Authorization header"
-            logger.error("GET /api/photos - Unauthorized (Missing auth)",
-              "error", errorMsg,
-              "status", StatusCodes.Unauthorized.intValue)
-            complete(HttpResponse(
-              status = StatusCodes.Unauthorized,
-              entity = HttpEntity(ContentTypes.`application/json`, 
-                s"""{\"error\": \"$errorMsg\"}""")
-            ))
-        }
-      } ~
-      post {
-        // Photo upload endpoint
-        optionalHeaderValueByName("Authorization") {
-          case Some(authHeader) if authHeader.startsWith("Bearer ") =>
-            val token = authHeader.substring(7)
-
-            parameters("homeItemId".optional, "homeId".optional) { (homeItemIdOpt, homeIdOpt) =>
-
-              logger.info("POST /api/photos request received",
-                "homeItemId", homeItemIdOpt.getOrElse("not_provided"),
-                "homeId", homeIdOpt.getOrElse("not_provided"),
-                "hasAuthToken", "true")
-
-              // Validate that exactly one parameter is provided
-              (homeItemIdOpt, homeIdOpt) match {
-                case (None, None) =>
-                  val errorMsg = "Either homeItemId or homeId must be provided"
-                  logger.error("POST /api/photos - Bad Request (Missing context)",
-                    "error", errorMsg,
-                    "status", StatusCodes.BadRequest.intValue)
-                  complete(HttpResponse(
-                    status = StatusCodes.BadRequest,
-                    entity = HttpEntity(ContentTypes.`application/json`,
-                      s"""{\"error\": \"$errorMsg\"}""")
-                  ))
-
-                case (Some(_), Some(_)) =>
-                  val errorMsg = "Only one of homeItemId or homeId should be provided, not both"
-                  logger.error("POST /api/photos - Bad Request (Multiple contexts)",
-                    "error", errorMsg,
-                    "status", StatusCodes.BadRequest.intValue)
-                  complete(HttpResponse(
-                    status = StatusCodes.BadRequest,
-                    entity = HttpEntity(ContentTypes.`application/json`,
-                      s"""{\"error\": \"$errorMsg\"}""")
-                  ))
-
-                case (Some(homeItemIdStr), None) =>
-                  // Upload to home item
-                  Try(UUID.fromString(homeItemIdStr)) match {
-                    case Success(homeItemId) =>
-                      entity(as[Multipart.FormData]) { formData =>
-                        val result = for {
-                          // Validate Firebase token
-                          claims <- FirebaseAuthHandler.validateTokenAsync(token).flatMap {
-                            case Right(claims) => Future.successful(claims)
-                            case Left(_) => Future.failed(new UnauthorizedAccessException)
-                          }
-                          firebaseId = claims.getOrElse("user_id", "").asInstanceOf[String]
-
-                          // Get user from Firebase ID
-                          requestingUserOpt <- userService.findByFirebaseId(firebaseId)
-                          requestingUser <- requestingUserOpt match {
-                            case Some(user) => Future.successful(user)
-                            case None => Future.failed(new UserNotFoundException("User not found"))
-                          }
-
-                          // Process the photo upload for home item
-                          uploadResult <- processPhotoUpload(formData, Some(homeItemId), None, requestingUser.id)
-                        } yield uploadResult
-
-                        onComplete(result) {
-                          case Success(response) =>
-                            logger.info("POST /api/photos - Success response",
-                              "homeItemId", homeItemId.toString,
-                              "status", StatusCodes.Created.intValue)
-                            complete(HttpResponse(
-                              status = StatusCodes.Created,
-                              entity = HttpEntity(ContentTypes.`application/json`, response.toJson.compactPrint)
-                            ))
-                          case Failure(exception) =>
-                            val errorStatus = exception match {
-                              case _: UserNotFoundException => StatusCodes.NotFound
-                              case _: UnauthorizedAccessException => StatusCodes.Unauthorized
-                              case _: IllegalArgumentException => StatusCodes.BadRequest
-                              case _ => StatusCodes.InternalServerError
-                            }
-                            val errorMsg = exception.getMessage
-                            logger.error("POST /api/photos - Error response",
-                              exception,
-                              "homeItemId", homeItemId.toString,
-                              "error", errorMsg,
-                              "status", errorStatus.intValue)
-                            complete(HttpResponse(
-                              status = errorStatus,
-                              entity = HttpEntity(ContentTypes.`application/json`,
-                                s"""{\"error\": \"$errorMsg\"}""")
-                            ))
-                        }
-                      }
-                    case Failure(_) =>
-                      val errorMsg = "Invalid homeItemId format. Must be a valid UUID"
-                      logger.error("POST /api/photos - Bad Request (Invalid UUID)",
-                        "homeItemIdStr", homeItemIdStr,
-                        "error", errorMsg,
-                        "status", StatusCodes.BadRequest.intValue)
-                      complete(HttpResponse(
-                        status = StatusCodes.BadRequest,
-                        entity = HttpEntity(ContentTypes.`application/json`,
-                          s"""{\"error\": \"$errorMsg\"}""")
-                      ))
-                  }
-
-                case (None, Some(homeIdStr)) =>
-                  // Upload to home
-                  Try(UUID.fromString(homeIdStr)) match {
-                    case Success(homeId) =>
-                      entity(as[Multipart.FormData]) { formData =>
-                        val result = for {
-                          // Validate Firebase token
-                          claims <- FirebaseAuthHandler.validateTokenAsync(token).flatMap {
-                            case Right(claims) => Future.successful(claims)
-                            case Left(_) => Future.failed(new UnauthorizedAccessException)
-                          }
-                          firebaseId = claims.getOrElse("user_id", "").asInstanceOf[String]
-
-                          // Get user from Firebase ID
-                          requestingUserOpt <- userService.findByFirebaseId(firebaseId)
-                          requestingUser <- requestingUserOpt match {
-                            case Some(user) => Future.successful(user)
-                            case None => Future.failed(new UserNotFoundException("User not found"))
-                          }
-
-                          // Process the photo upload for home
-                          uploadResult <- processPhotoUpload(formData, None, Some(homeId), requestingUser.id)
-                        } yield uploadResult
-
-                        onComplete(result) {
-                          case Success(response) =>
-                            logger.info("POST /api/photos - Success response",
-                              "homeId", homeId.toString,
-                              "status", StatusCodes.Created.intValue)
-                            complete(HttpResponse(
-                              status = StatusCodes.Created,
-                              entity = HttpEntity(ContentTypes.`application/json`, response.toJson.compactPrint)
-                            ))
-                          case Failure(exception) =>
-                            val errorStatus = exception match {
-                              case _: UserNotFoundException => StatusCodes.NotFound
-                              case _: UnauthorizedAccessException => StatusCodes.Unauthorized
-                              case _: IllegalArgumentException => StatusCodes.BadRequest
-                              case _ => StatusCodes.InternalServerError
-                            }
-                            val errorMsg = exception.getMessage
-                            logger.error("POST /api/photos - Error response",
-                              exception,
-                              "homeId", homeId.toString,
-                              "error", errorMsg,
-                              "status", errorStatus.intValue)
-                            complete(HttpResponse(
-                              status = errorStatus,
-                              entity = HttpEntity(ContentTypes.`application/json`,
-                                s"""{\"error\": \"$errorMsg\"}""")
-                            ))
-                        }
-                      }
-                    case Failure(_) =>
-                      val errorMsg = "Invalid homeId format. Must be a valid UUID"
-                      logger.error("POST /api/photos - Bad Request (Invalid UUID)",
-                        "homeIdStr", homeIdStr,
-                        "error", errorMsg,
-                        "status", StatusCodes.BadRequest.intValue)
-                      complete(HttpResponse(
-                        status = StatusCodes.BadRequest,
-                        entity = HttpEntity(ContentTypes.`application/json`,
-                          s"""{\"error\": \"$errorMsg\"}""")
-                      ))
-                  }
-              }
-            }
-            
-          case _ =>
-            val errorMsg = "Missing or invalid Authorization header"
-            logger.error("POST /api/photos - Unauthorized (Missing auth)",
-              "error", errorMsg,
-              "status", StatusCodes.Unauthorized.intValue)
-            complete(HttpResponse(
-              status = StatusCodes.Unauthorized,
-              entity = HttpEntity(ContentTypes.`application/json`, 
-                s"""{\"error\": \"$errorMsg\"}""")
-            ))
+          case _ => Future.successful(access.invalid)
         }
       }
     }
-  }
-  
-  private def processPhotoRequest(homeIdOpt: Option[String], homeItemIdOpt: Option[String], userId: UUID): Future[List[PhotoResponse]] = {
-    // Validate that at least one parameter is provided
-    (homeIdOpt, homeItemIdOpt) match {
-      case (None, None) =>
-        Future.failed(new IllegalArgumentException("At least one of homeId or homeItemId must be provided"))
-        
-      case (Some(homeIdStr), None) =>
-        Try(UUID.fromString(homeIdStr)) match {
-          case Success(homeId) =>
-            logger.info("GET /api/photos - Processing home photos request", "homeId", homeId.toString)
-            photoService.getPhotosByHomeId(homeId)
-          case Failure(_) =>
-            Future.failed(new IllegalArgumentException("Invalid homeId format. Must be a valid UUID"))
+
+  def photosRoute: Route = cors(corsSettings) {
+    path("api" / "photos") {
+      get {
+        withPhotoTarget { (id, item, _) =>
+          val photos = if (item) photoService.getPhotosByHomeItemId(id)
+                       else photoService.getPhotosByHomeId(id)
+          photos.map(rows => access.json(StatusCodes.OK, rows.toJson))
         }
-        
-      case (None, Some(homeItemIdStr)) =>
-        Try(UUID.fromString(homeItemIdStr)) match {
-          case Success(homeItemId) =>
-            logger.info("GET /api/photos - Processing home item photos request", "homeItemId", homeItemId.toString)
-            photoService.getPhotosByHomeItemId(homeItemId)
-          case Failure(_) =>
-            Future.failed(new IllegalArgumentException("Invalid homeItemId format. Must be a valid UUID"))
+      } ~
+      post {
+        extractRequest { request =>
+          withPhotoTarget { (id, item, user) =>
+            akka.http.scaladsl.unmarshalling.Unmarshal(request.entity).to[Multipart.FormData]
+              .map(Some(_)).recover { case scala.util.control.NonFatal(_) => None }
+              .flatMap {
+                case None => Future.successful(access.invalid)
+                case Some(form) =>
+                  processPhotoUpload(form, Option.when(item)(id), Option.unless(item)(id), user)
+                    .map(photo => access.created(s"/api/photos/${photo.id}", photo.toJson))
+                    .recover { case _: IllegalArgumentException => access.invalid }
+              }
+          }
         }
-        
-      case (Some(_), Some(_)) =>
-        Future.failed(new IllegalArgumentException("Only one of homeId or homeItemId should be provided, not both"))
+      }
     }
   }
 

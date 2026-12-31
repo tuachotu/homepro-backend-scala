@@ -25,7 +25,7 @@ import scala.util.{Try, Success, Failure}
 class S3Service()(implicit ec: ExecutionContext) {
   implicit private val logger: Logger = LoggerUtil.getLogger(getClass)
   
-  private val bucketName = ConfigUtil.getString("aws.s3.bucket", "homepro-photos")
+  private val bucketName = ConfigUtil.photoBucket
   private val region = Region.of(ConfigUtil.getString("aws.region", "us-east-1"))
   private val presignedUrlExpirationHours = ConfigUtil.getInt("aws.s3.presigned-url-expiration-hours", 24)
   
