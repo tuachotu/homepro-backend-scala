@@ -185,6 +185,8 @@ All tables support soft deletion with `deleted_at` timestamps.
 
 ### Users and homes
 
+Login requires an active application account. A valid Firebase identity alone receives 403 until an administrator registers it through `POST /api/users`. A deleted account also receives 403. Login never creates users, restores accounts or assigns roles.
+
 See [the onboarding API](SPEC.md) for GET and POST under `/api/users` and `/api/homes`, login and user detail. The companion collection is `HomePro_API.postman_collection.json` in `tuachotu/HomrProPostmanCollection`. Follow its local onboarding instructions for the administrator and homeowner tokens. Manual calls require a test Firebase project, permission to look up users and a writable test database.
 
 ### Support Requests

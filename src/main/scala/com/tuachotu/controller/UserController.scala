@@ -65,7 +65,11 @@ class UserController(private val access: AccountAccess)(implicit ec: ExecutionCo
 
   def routes: Route = cors(corsSettings) {
     path("api" / "users" / "login") {
-      get { authenticated(login = true)(a => Future.successful(json(StatusCodes.OK, describe(a)))) }
+      get {
+        authenticated(onMissingUser = access.error(StatusCodes.Forbidden, "User is not registered.")) { actor =>
+          Future.successful(json(StatusCodes.OK, describe(actor)))
+        }
+      }
     } ~
     path("api" / "users") {
       parameterSeq { query =>

@@ -4,7 +4,7 @@ Send a Firebase ID token in the Authorization header using the Bearer scheme. Us
 
 | Method and path | Access and input | Success |
 | --- | --- | --- |
-| GET /api/users/login | Authenticated Firebase identity | 200 user. Legacy first login also creates an HO. |
+| GET /api/users/login | Verified Firebase identity linked to an active user | 200 user with current roles. |
 | GET /api/users | AD only. Optional role, page and limit | 200 array of users |
 | POST /api/users | AD only. Exactly one field, firebaseUid | 201 user with Location /api/users/{id} |
 | GET /api/users/{userId} | Self or AD | 200 user |
@@ -33,4 +33,4 @@ Only active application assignments grant AD access. User-supplied roles and cre
 
 Errors on the user and home collection routes use a JSON error string such as `{"error":"Forbidden"}`. Invalid bodies, IDs, duplicate or unknown query parameters and invalid limits return 400. Missing or invalid bearer tokens return 401. Authenticated callers lacking permission receive 403 before cross-owner lookup. Missing users and unavailable Firebase targets return 404. Duplicate registrations and second homes return 409. Unexpected service failures return 500 without internal exception details.
 
-GET login is the sole legacy exception to safe retrieval in this flow. A new identity can register on first login. Use POST users first for administrator-assisted registration.
+GET login is read-only. Missing or invalid tokens return 401. A valid Firebase token with no active application user, including a soft-deleted account, returns 403 with `{"error":"User is not registered."}`. Login never creates a user or assigns a role. Only an administrator can register a new homeowner using POST /api/users. Repeating login after registration returns the same application ID.

@@ -55,7 +55,7 @@ private[tuachotu] class AccountAccess(
   def resolve(user: User): Future[Actor] =
     roles.getRoleNamesByUserId(user.id).map(Actor(user, _))
 
-  def authenticated(login: Boolean = false)(run: Actor => Future[HttpResponse]): Route =
+  def authenticated(onMissingUser: HttpResponse = denied)(run: Actor => Future[HttpResponse]): Route =
     optionalHeaderValueByName("Authorization") {
       case Some(header) if header.startsWith("Bearer ") && header.drop(7).trim.nonEmpty =>
         val result = validate(header.drop(7)).flatMap { claims =>
@@ -63,15 +63,8 @@ private[tuachotu] class AccountAccess(
             case None => Future.successful(unauthorized)
             case Some(uid) =>
               users.findByFirebaseId(uid).flatMap {
-                case None if login =>
-                  users.register(uid, claims.get, "system").flatMap {
-                    case None => users.findByFirebaseId(uid) // concurrent login or registration
-                    case found => Future.successful(found)
-                  }
-                case other => Future.successful(other)
-              }.flatMap {
-                case Some(user) => resolve(user).flatMap(run)
-                case None => Future.successful(if (login) duplicate else denied)
+                case Some(user) if user.deletedAt.isEmpty => resolve(user).flatMap(run)
+                case _ => Future.successful(onMissingUser)
               }
           }
         }

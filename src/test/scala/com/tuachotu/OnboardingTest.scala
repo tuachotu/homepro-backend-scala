@@ -32,11 +32,14 @@ object OnboardingTest {
       val alice = people("alice").id
       val bob = people("bob").id
       def role(id: UUID) = if (id == operator) "AD" else "HO"
+      val registrations = new java.util.concurrent.atomic.AtomicInteger()
       val records = new UserRepository() {
         override def findByFirebaseId(uid: String) = Future.successful(people.get(uid))
         override def findById(id: UUID) = Future.successful(people.values.find(_.id == id))
-        override def registerHomeowner(user: User) =
+        override def registerHomeowner(user: User) = {
+          registrations.incrementAndGet()
           Future.successful(people.putIfAbsent(user.firebaseUid, user).isEmpty)
+        }
         override def page(filter: Option[String], limit: Int, offset: Long) =
           Future.successful(people.values.filter(u => filter.forall(_ == role(u.id)))
             .toList.sortBy(_.firebaseUid).drop(offset.toInt).take(limit).map(u => u -> Seq(role(u.id))))
@@ -92,7 +95,17 @@ object OnboardingTest {
         json
       }
       request("", "users", 401)
+      request("", "users/login", 401)
       request("invalid", "users/login", 401)
+      val notRegistered = JsObject("error" -> JsString("User is not registered."))
+      val beforeLogin = people.toMap
+      assert(request("carol", "users/login", 403) == notRegistered)
+      assert(request("carol", "users/login", 403) == notRegistered)
+      people("alice") = beforeLogin("alice").copy(deletedAt = Some(now))
+      assert(request("alice", "users/login", 403) == notRegistered)
+      assert(people("alice").deletedAt.contains(now))
+      people("alice") = beforeLogin("alice")
+      assert(people.toMap == beforeLogin && registrations.get() == 0)
       assigned = "admin"
       request("operator", "users", 403)
       assigned = "AD"
@@ -123,9 +136,8 @@ object OnboardingTest {
       request("operator", "users", 409, registration)
       assert(request("carol", "users/login", 200) == registered && people.size == 4)
       request("carol", "users", 403)
-      request("legacy", "users/login", 200)
-      request("legacy", "users/login", 200)
-      assert(people.size == 5)
+      assert(request("carol", "users/login", 200) == registered)
+      assert(people.size == 4 && registrations.get() == 1)
       val body = s"""{"name":"Garden","userId":"$bob","metadata":{"type":"house"}}"""
       request("alice", "homes", 403, body)
       request("operator", "homes", 400, """{"userId":null,"name":"A"}""")
