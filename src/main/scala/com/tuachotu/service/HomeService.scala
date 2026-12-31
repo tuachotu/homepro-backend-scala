@@ -39,48 +39,15 @@ class HomeService(
     homeRepository.checkUserHomeAccess(userId, homeId)
   }
 
-  def createHome(addHomeRequest: AddHomeRequest, userId: UUID): Future[AddHomeResponse] = {
-    for {
-      // Check if user already has a home (one home restriction)
-      existingHomeCount <- homeRepository.countHomesByUserId(userId)
-      _ <- if (existingHomeCount > 0) {
-        Future.failed(new IllegalStateException("User already has a home. Only one home per user is currently allowed."))
-      } else {
-        Future.successful(())
-      }
-
-      // Create the home
-      homeId = UUID.randomUUID()
-      now = LocalDateTime.now()
-
-      // Convert metadata Map to JSON string if provided
-      metadataJson = addHomeRequest.metadata match {
-        case Some(metadata) => metadata.toJson.compactPrint
-        case None => "{}"
-      }
-
-      home = Home(
-        id = homeId,
-        address = addHomeRequest.address,
-        name = Some(addHomeRequest.name),
-        isPrimary = true, // First home is always primary
-        metadata = metadataJson,
-        createdAt = now,
-        createdBy = userId,
-        updatedAt = now,
-        updatedBy = Some(userId)
-      )
-
-      // Create home and ownership in sequence
-      createdHome <- homeRepository.createHome(home)
-      _ <- homeRepository.createHomeOwnership(homeId, userId, "owner")
-
-    } yield {
-      logger.info(s"Successfully created home for user $userId",
-        "homeId", homeId.toString,
-        "homeName", addHomeRequest.name,
-        "address", addHomeRequest.address.getOrElse("not_provided"))
-      AddHomeResponse.fromDbModel(createdHome)
+  def createHome(request: AddHomeRequest, owner: UUID, actor: UUID): Future[Option[AddHomeResponse]] = {
+    val now = LocalDateTime.now()
+    val home = Home(
+      id = UUID.randomUUID(), address = request.address, name = Some(request.name),
+      isPrimary = true, metadata = request.metadata.fold("{}")(_.toJson.compactPrint),
+      createdAt = now, createdBy = actor, updatedAt = now, updatedBy = Some(actor)
+    )
+    homeRepository.createOwnedHome(home, owner).map { inserted =>
+      Option.when(inserted)(AddHomeResponse.fromDbModel(home))
     }
   }
 

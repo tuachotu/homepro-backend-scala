@@ -1,0 +1,162 @@
+package com.tuachotu
+
+import akka.actor.ActorSystem
+import akka.http.scaladsl.model._
+import akka.http.scaladsl.server.Directives._
+import akka.http.scaladsl.server.Route
+import com.tuachotu.controller._
+import com.tuachotu.model.db._
+import com.tuachotu.repository._
+import com.tuachotu.service._
+import java.time.LocalDateTime
+import java.util.UUID
+import scala.collection.concurrent.TrieMap
+import scala.concurrent.{Await, ExecutionContext, Future}
+import scala.concurrent.duration._
+import spray.json._
+
+/** In-process Akka HTTP checks. No network, Firebase, PostgreSQL or AWS credentials. */
+object OnboardingTest {
+  def main(args: Array[String]): Unit = {
+    implicit val system: ActorSystem = ActorSystem("onboarding-test")
+    implicit val ec: ExecutionContext = system.dispatcher
+    def await[A](f: Future[A]): A = Await.result(f, 10.seconds)
+    try {
+      val people = TrieMap.empty[String, User]
+      val properties = TrieMap.empty[UUID, Home]
+      val now = LocalDateTime.now()
+      for (uid <- List("operator", "alice", "bob")) {
+        people(uid) = User(UUID.randomUUID(), uid, Some(uid), None, None, None, None, None, now, now, None)
+      }
+      val operator = people("operator").id
+      val alice = people("alice").id
+      val bob = people("bob").id
+      def role(id: UUID) = if (id == operator) "AD" else "HO"
+      val records = new UserRepository() {
+        override def findByFirebaseId(uid: String) = Future.successful(people.get(uid))
+        override def findById(id: UUID) = Future.successful(people.values.find(_.id == id))
+        override def registerHomeowner(user: User) =
+          Future.successful(people.putIfAbsent(user.firebaseUid, user).isEmpty)
+        override def page(filter: Option[String], limit: Int, offset: Long) =
+          Future.successful(people.values.filter(u => filter.forall(_ == role(u.id)))
+            .toList.sortBy(_.firebaseUid).drop(offset.toInt).take(limit).map(u => u -> Seq(role(u.id))))
+      }
+      var assigned = "AD"
+      val roles = new UserRoleService(new UserRoleRepository(), new RoleRepository()) {
+        override def getRoleNamesByUserId(id: UUID) = Future.successful(Seq(if (id == operator) assigned else role(id)))
+      }
+      val homes = new HomeRepository() {
+        override def createOwnedHome(home: Home, owner: UUID) =
+          Future.successful(properties.putIfAbsent(owner, home).isEmpty)
+        override def findHomesByUserId(id: UUID) =
+          Future.successful(properties.get(id).map(h => HomeWithOwnership(h, "owner", 0, 0, 0, 0)).toList)
+      }
+      val access = new AccountAccess(new UserService(records), roles,
+        token => Future.successful(Option.when(token != "invalid")(
+          Map("user_id" -> token, "role" -> "AD"))),
+        uid => uid match {
+          case "carol" => Future.successful(Some(Map("name" -> "Carol")))
+          case "oversize" => Future.successful(Some(Map("phone_number" -> "1".repeat(16))))
+          case "unavailable" => Future.failed(new RuntimeException("private error details"))
+          case _ => Future.successful(None)
+        })
+      val inventoryItem = UUID.randomUUID()
+      val photoRecords = new PhotoRepository() {
+        override def checkUserOwnsPhotoViaHome(id: UUID, user: UUID) =
+          Future.successful(properties.get(user).exists(_.id == id))
+        override def checkUserOwnsPhotoViaHomeItem(id: UUID, user: UUID) =
+          Future.successful(user == bob && id == inventoryItem)
+        override def findPhotosByHomeId(id: UUID) = Future.successful(Nil)
+        override def findPhotosByHomeItemId(id: UUID) = Future.successful(Nil)
+      }
+      implicit val materializer: akka.stream.Materializer = akka.stream.Materializer(system)
+      val handler = Route.toFunction(new UserController(access).routes ~
+        new HomeController(access, new HomeService(homes)).routes ~
+        new PhotoController(access, photoRecords).routes)
+      var checks = 0
+      def request(token: String, path: String, expected: Int, body: String = ""): JsValue = {
+        val headers = if (token.isEmpty) Nil else List(
+          akka.http.scaladsl.model.headers.RawHeader("Authorization", "Bearer " + token))
+        val req = HttpRequest(uri = "/api/" + path, headers = headers)
+        val response = await(handler(if (body.isEmpty) req else req.withMethod(HttpMethods.POST)
+          .withEntity(HttpEntity(ContentTypes.`application/json`, body))))
+        val raw = await(response.entity.toStrict(5.seconds)).data.utf8String
+        assert(response.status.intValue == expected, s"$path expected $expected got ${response.status} $raw")
+        val json = raw.parseJson
+        if (expected >= 400) assert(json.asJsObject.fields.keySet == Set("error"))
+        if (expected == 201) {
+          val id = json.asJsObject.fields("id").asInstanceOf[JsString].value
+          assert(response.headers.exists(h => h.is("location") && h.value == s"/api/$path/$id"))
+        }
+        checks += 1
+        json
+      }
+      request("", "users", 401)
+      request("invalid", "users/login", 401)
+      assigned = "admin"
+      request("operator", "users", 403)
+      assigned = "AD"
+      request("operator", "users/login", 200)
+      request("alice", "users/login", 200)
+      request("unregistered", "users", 403)
+      request("alice", "users", 403)
+      request("alice", s"users/$alice", 200)
+      request("alice", s"users/$bob", 403)
+      request("operator", s"users/$bob", 200)
+      request("operator", "users/bad", 400)
+      request("operator", s"users/${UUID.randomUUID()}", 404)
+      for (q <- List("limit=101", "limit=0", "page=0", "limit=1&limit=2", "role=", "offset=1"))
+        request("operator", "users?" + q, 400)
+      val page = request("operator", "users?role=HO&page=2&limit=1", 200)
+      assert(page.asInstanceOf[JsArray].elements.head.asJsObject.fields("id") == JsString(bob.toString))
+      val registration = """{"firebaseUid":"carol"}"""
+      request("alice", "users", 403, registration)
+      request("operator", "users", 400, """{"firebaseUid":"carol","role":"AD"}""")
+      request("operator", "users", 400, "{")
+      request("operator", "users", 404, """{"firebaseUid":"unknown"}""")
+      request("operator", "users", 400, """{"firebaseUid":"oversize"}""")
+      val failure = request("operator", "users", 500, """{"firebaseUid":"unavailable"}""")
+      assert(!failure.compactPrint.contains("private error details"))
+      assert(people.size == 3 && !people.contains("carol"))
+      val registered = request("operator", "users", 201, registration)
+      assert(people("carol").createdBy.contains(operator.toString))
+      request("operator", "users", 409, registration)
+      assert(request("carol", "users/login", 200) == registered && people.size == 4)
+      request("carol", "users", 403)
+      request("legacy", "users/login", 200)
+      request("legacy", "users/login", 200)
+      assert(people.size == 5)
+      val body = s"""{"name":"Garden","userId":"$bob","metadata":{"type":"house"}}"""
+      request("alice", "homes", 403, body)
+      request("operator", "homes", 400, """{"userId":null,"name":"A"}""")
+      request("operator", "homes", 400, """{"name":"A","createdBy":"spoof"}""")
+      request("operator", "homes", 400, """{"name":" "}""")
+      request("operator", "homes", 404, s"""{"userId":"${UUID.randomUUID()}","name":"A"}""")
+      assigned = "HE"
+      request("operator", s"homes?userId=$bob", 403)
+      assigned = "AD"
+      assert(properties.isEmpty)
+      request("operator", "homes", 201, body)
+      assert(properties(bob).createdBy == operator && !properties.contains(operator))
+      request("operator", "homes", 409, body)
+      request("alice", "homes", 201, """{"name":"Cabin"}""")
+      assert(properties(alice).createdBy == alice)
+      request("alice", s"homes?userId=$bob", 403)
+      request("alice", "homes", 400)
+      request("alice", "homes?userId=bad", 400)
+      request("alice", s"homes?userId=$alice&userId=$bob", 400)
+      val own = request("bob", s"homes?userId=$bob", 200)
+      assert(own.compactPrint.contains("Garden") && !own.compactPrint.contains("Cabin"))
+      assert(request("operator", s"homes?userId=$bob", 200) == own)
+      for (path <- List(s"photos?homeItemId=$inventoryItem", s"photos?homeId=${properties(bob).id}")) {
+        assert(request("bob", path, 200) == JsArray())
+        request("alice", path, 403)
+        request("alice", path, 403, "{}")
+        request("bob", path, 400, "{}")
+      }
+      request("bob", "photos", 400)
+      request("bob", s"photos?homeItemId=$inventoryItem&homeId=${properties(bob).id}", 400)
+      println(s"Passed $checks HTTP scenarios")
+    } finally await(system.terminate())
+  }
+}

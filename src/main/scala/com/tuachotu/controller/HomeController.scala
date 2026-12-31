@@ -20,16 +20,15 @@ import java.util.UUID
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.{Failure, Success, Try}
 
-class HomeController()(implicit ec: ExecutionContext) {
+class HomeController(private val access: AccountAccess, homeService: HomeService)(implicit ec: ExecutionContext) {
+  def this()(implicit ec: ExecutionContext) = this(AccountAccess.live, new HomeService(new HomeRepository()))
   implicit private val logger: Logger = LoggerUtil.getLogger(getClass)
   
-  private val homeRepository = new HomeRepository()
   private val homeItemRepository = new HomeItemRepository()
   private val userRepository = new UserRepository()
-  private val s3Service = new S3Service()
+  private lazy val s3Service = new S3Service()
   
-  private val homeService = new HomeService(homeRepository)
-  private val homeItemService = new HomeItemService(homeItemRepository, s3Service)
+  private lazy val homeItemService = new HomeItemService(homeItemRepository, s3Service)
   private val userService = new UserService(userRepository)
 
   import HomeResponseProtocol._
@@ -46,213 +45,49 @@ class HomeController()(implicit ec: ExecutionContext) {
     )
     .withAllowCredentials(true)
 
+  private def parseHome(body: String, actor: UUID): Option[(UUID, AddHomeRequest)] =
+    Try {
+      val fields = body.parseJson.asJsObject.fields
+      require(fields.keySet.subsetOf(Set("name", "address", "metadata", "userId")))
+      val owner = fields.get("userId") match {
+        case None => actor
+        case Some(JsString(value)) => access.uuid(value).getOrElse(deserializationError("Invalid userId"))
+        case _ => deserializationError("Invalid userId")
+      }
+      val request = JsObject(fields - "userId").convertTo[AddHomeRequest]
+      require(request.name.trim.nonEmpty)
+      owner -> request
+    }.toOption
+
   def homesRoute: Route = cors(corsSettings) {
     path("api" / "homes") {
-      get {
-        optionalHeaderValueByName("Authorization") {
-          case Some(authHeader) if authHeader.startsWith("Bearer ") =>
-            val token = authHeader.substring(7)
-            parameters("userId".optional) { userIdOpt =>
-              
-              // Log incoming request
-              logger.info("GET /api/homes request received",
-                "userId", userIdOpt.getOrElse("not_provided"),
-                "hasAuthToken", "true")
-              
-              userIdOpt match {
-                case Some(userIdStr) =>
-                  Try(UUID.fromString(userIdStr)) match {
-                    case Success(userId) =>
-                      val result = for {
-                        // Validate Firebase token
-                        claims <- FirebaseAuthHandler.validateTokenAsync(token).flatMap {
-                          case Right(claims) => Future.successful(claims)
-                          case Left(_) => Future.failed(new UnauthorizedAccessException)
-                        }
-                        firebaseId = claims.getOrElse("user_id", "").asInstanceOf[String]
-                        
-                        // Get user from Firebase ID
-                        requestingUserOpt <- userService.findByFirebaseId(firebaseId)
-                        requestingUser <- requestingUserOpt match {
-                          case Some(user) => Future.successful(user)
-                          case None => Future.failed(new UserNotFoundException("User not found"))
-                        }
-                        
-                        // Check if requesting user can access the requested user's homes
-                        // For now, users can only see their own homes
-                        _ <- if (requestingUser.id == userId) {
-                          Future.successful(())
-                        } else {
-                          Future.failed(new UnauthorizedAccessException)
-                        }
-                        
-                        // Get homes for the user
-                        homes <- homeService.getHomesByUserId(userId)
-                      } yield {
-                        val responseJson = homes.toJson.compactPrint
-                        logger.info("GET /api/homes - Success response",
-                          "userId", userId.toString,
-                          "homeCount", homes.length,
-                          "status", StatusCodes.OK.intValue,
-                          "responseSize", responseJson.length)
-                        HttpResponse(
-                          status = StatusCodes.OK,
-                          entity = HttpEntity(ContentTypes.`application/json`, responseJson)
-                        )
-                      }
-
-                      onComplete(result) {
-                        case Success(response) => complete(response)
-                        case Failure(exception) =>
-                          val errorStatus = exception match {
-                            case _: UserNotFoundException => StatusCodes.NotFound
-                            case _: UnauthorizedAccessException => StatusCodes.Unauthorized
-                            case _ => StatusCodes.InternalServerError
-                          }
-                          val errorMsg = exception.getMessage
-                          logger.error("GET /api/homes - Error response", 
-                            exception,
-                            "userId", userId.toString,
-                            "error", errorMsg,
-                            "status", errorStatus.intValue)
-                          complete(HttpResponse(
-                            status = errorStatus,
-                            entity = HttpEntity(ContentTypes.`application/json`, 
-                              Map("error" -> errorMsg).toJson.compactPrint)
-                          ))
-                      }
-                      
-                    case Failure(_) =>
-                      val errorMsg = "Invalid userId format. Must be a valid UUID"
-                      logger.error("GET /api/homes - Bad Request (Invalid UUID)",
-                        "userIdStr", userIdStr,
-                        "error", errorMsg,
-                        "status", StatusCodes.BadRequest.intValue)
-                      complete(HttpResponse(
-                        status = StatusCodes.BadRequest,
-                        entity = HttpEntity(ContentTypes.`application/json`, 
-                          s"""{"error": "$errorMsg"}""")
-                      ))
-                  }
-                  
-                case None =>
-                  val errorMsg = "userId parameter is required"
-                  logger.error("GET /api/homes - Bad Request (Missing userId)",
-                    "error", errorMsg,
-                    "status", StatusCodes.BadRequest.intValue)
-                  complete(HttpResponse(
-                    status = StatusCodes.BadRequest,
-                    entity = HttpEntity(ContentTypes.`application/json`, 
-                      s"""{"error": "$errorMsg"}""")
-                  ))
+      parameterSeq { query =>
+        get {
+          access.authenticated() { actor =>
+            query match {
+              case Seq(("userId", raw)) => access.uuid(raw) match {
+                case None => Future.successful(access.invalid)
+                case Some(owner) => access.forOwner(actor, owner) {
+                  homeService.getHomesByUserId(owner).map(rows => access.json(StatusCodes.OK, rows.toJson))
+                }
+              }
+              case _ => Future.successful(access.invalid)
+            }
+          }
+        } ~
+        post { entity(as[String]) { body =>
+          access.authenticated() { actor =>
+            parseHome(body, actor.user.id).filter(_ => query.isEmpty) match {
+              case None => Future.successful(access.invalid)
+              case Some((owner, request)) => access.forOwner(actor, owner) {
+                homeService.createHome(request, owner, actor.user.id).map {
+                  case None => access.error(StatusCodes.Conflict, "User already has a home")
+                  case Some(home) => access.created(s"/api/homes/${home.id}", home.toJson)
+                }
               }
             }
-            
-          case _ =>
-            val errorMsg = "Missing or invalid Authorization header"
-            logger.error("GET /api/homes - Unauthorized (Missing auth)",
-              "error", errorMsg,
-              "status", StatusCodes.Unauthorized.intValue)
-            complete(HttpResponse(
-              status = StatusCodes.Unauthorized,
-              entity = HttpEntity(ContentTypes.`application/json`, 
-                s"""{"error": "$errorMsg"}""")
-            ))
-        }
-      } ~
-      post {
-        // Log incoming request
-        logger.info("POST /api/homes request received")
-        
-        optionalHeaderValueByName("Authorization") {
-          case Some(authHeader) if authHeader.startsWith("Bearer ") =>
-            val token = authHeader.substring(7)
-            entity(as[String]) { requestBody =>
-              
-              logger.info("POST /api/homes - Processing with auth token",
-                "hasAuthToken", "true",
-                "requestBodyLength", requestBody.length)
-              
-              Try(requestBody.parseJson.convertTo[AddHomeRequest]) match {
-                case Success(addHomeRequest) =>
-                  val result = for {
-                    // Validate Firebase token
-                    claims <- FirebaseAuthHandler.validateTokenAsync(token).flatMap {
-                      case Right(claims) => Future.successful(claims)
-                      case Left(_) => Future.failed(new UnauthorizedAccessException)
-                    }
-                    firebaseId = claims.getOrElse("user_id", "").asInstanceOf[String]
-                    
-                    // Get user from Firebase ID
-                    requestingUserOpt <- userService.findByFirebaseId(firebaseId)
-                    requestingUser <- requestingUserOpt match {
-                      case Some(user) => Future.successful(user)
-                      case None => Future.failed(new UserNotFoundException("User not found"))
-                    }
-                    
-                    // Create the home
-                    response <- homeService.createHome(addHomeRequest, requestingUser.id)
-                  } yield {
-                    val responseJson = response.toJson.compactPrint
-                    logger.info("POST /api/homes - Success response",
-                      "userId", requestingUser.id.toString,
-                      "homeId", response.id,
-                      "homeName", response.name,
-                      "status", StatusCodes.Created.intValue,
-                      "responseSize", responseJson.length)
-                    HttpResponse(
-                      status = StatusCodes.Created,
-                      entity = HttpEntity(ContentTypes.`application/json`, responseJson)
-                    )
-                  }
-
-                  onComplete(result) {
-                    case Success(response) => complete(response)
-                    case Failure(exception) =>
-                      val errorStatus = exception match {
-                        case _: UserNotFoundException => StatusCodes.NotFound
-                        case _: UnauthorizedAccessException => StatusCodes.Unauthorized
-                        case _: IllegalStateException => StatusCodes.Conflict
-                        case _: IllegalArgumentException => StatusCodes.BadRequest
-                        case _ => StatusCodes.InternalServerError
-                      }
-                      val errorMsg = exception.getMessage
-                      logger.error("POST /api/homes - Error response", 
-                        exception,
-                        "error", errorMsg,
-                        "status", errorStatus.intValue)
-                      complete(HttpResponse(
-                        status = errorStatus,
-                        entity = HttpEntity(ContentTypes.`application/json`, 
-                          Map("error" -> errorMsg).toJson.compactPrint)
-                      ))
-                  }
-                  
-                case Failure(exception) =>
-                  val errorMsg = s"Invalid JSON format: ${exception.getMessage}"
-                  logger.error("POST /api/homes - Bad Request (Invalid JSON)",
-                    exception,
-                    "error", errorMsg,
-                    "status", StatusCodes.BadRequest.intValue)
-                  complete(HttpResponse(
-                    status = StatusCodes.BadRequest,
-                    entity = HttpEntity(ContentTypes.`application/json`, 
-                      Map("error" -> errorMsg).toJson.compactPrint)
-                  ))
-              }
-            }
-            
-          case _ =>
-            val errorMsg = "Missing or invalid Authorization header"
-            logger.error("POST /api/homes - Unauthorized (Missing auth)",
-              "error", errorMsg,
-              "status", StatusCodes.Unauthorized.intValue)
-            complete(HttpResponse(
-              status = StatusCodes.Unauthorized,
-              entity = HttpEntity(ContentTypes.`application/json`, 
-                Map("error" -> errorMsg).toJson.compactPrint)
-            ))
-        }
+          }
+        }}
       }
     }
   }

@@ -3,33 +3,20 @@ package com.tuachotu.controller
 import akka.http.scaladsl.server.Directives._
 import akka.http.scaladsl.server.Route
 import akka.http.scaladsl.model._
-import akka.http.scaladsl.model.StatusCodes
-import com.tuachotu.service.{UserService, UserRoleService}
-import com.tuachotu.repository.{UserRepository, UserRoleRepository, RoleRepository}
-import com.tuachotu.util.{FirebaseAuthHandler, LoggerUtil, UnauthorizedAccessException, UserNotFoundException}
-import com.tuachotu.util.LoggerUtil.Logger
-import com.tuachotu.model.response.{UserLoginResponseProtocol,UserLoginResponse}
-import spray.json._
-
 import scala.concurrent.{ExecutionContext, Future}
-import scala.util.{Failure, Success}
+import scala.util.Try
+import spray.json._
 import ch.megard.akka.http.cors.scaladsl.settings.CorsSettings
 import ch.megard.akka.http.cors.scaladsl.model.HttpOriginMatcher
 import akka.http.scaladsl.model.headers.HttpOrigin
 import ch.megard.akka.http.cors.scaladsl.CorsDirectives._
 
 
-class UserController()(implicit ec: ExecutionContext) {
-  implicit private val logger: Logger = LoggerUtil.getLogger(getClass)
-  private val userRepository = new UserRepository()
-  private val userService = new UserService(userRepository)
-  private val roleRepository = new RoleRepository()
-  private val userRoleRepository = new UserRoleRepository()
-  private val userRoleService = new UserRoleService(userRoleRepository, roleRepository)
-  
-  import UserLoginResponseProtocol._
+class UserController(private val access: AccountAccess)(implicit ec: ExecutionContext) {
+  def this()(implicit ec: ExecutionContext) = this(AccountAccess.live)
+  import access.{authenticated, created, denied, describe, duplicate, invalid, json, lookup, missing, resolve, users, uuid}
+  import AccountAccess.Actor
 
-  // Define CORS settings with allowed origins
   val corsSettings: CorsSettings = CorsSettings.defaultSettings
     .withAllowedOrigins(
       HttpOriginMatcher(
@@ -39,82 +26,68 @@ class UserController()(implicit ec: ExecutionContext) {
     )
     .withAllowCredentials(true)
 
-  def userLoginRoute: Route = cors(corsSettings) {
-    path("api" / "users" / "login") {
-      get {
-        // Log incoming request
-        logger.info("GET /api/users/login request received")
-        
-        optionalHeaderValueByName("Authorization") {
-          case Some(authHeader) if authHeader.startsWith("Bearer ") =>
-            val token = authHeader.substring(7)
-            logger.info("GET /api/users/login - Processing with auth token")
-            val result = for {
-              claims <- FirebaseAuthHandler.validateTokenAsync(token).flatMap {
-                case Right(claims) => Future.successful(claims)
-                case Left(_) => Future.failed(new UnauthorizedAccessException)
-              }
-              firebaseId = claims.getOrElse("user_id", "").asInstanceOf[String]
-              userOpt <- userService.findByFirebaseId(firebaseId)
-              user <- userOpt match {
-                case Some(user) =>
-                  logger.info("Existing user found", "userId", user.id.toString, "firebaseUid", firebaseId)
-                  Future.successful(user)
-                case None =>
-                  logger.info("New user detected, creating user", "firebaseUid", firebaseId)
-                  for {
-                    newUser <- userService.createFromFirebaseClaims(firebaseId, claims)
-                    _ <- userRoleService.assignDefaultRole(newUser.id)
-                  } yield newUser
-              }
-              roles <- userRoleService.getRoleNamesByUserId(user.id)
-            } yield {
-              val response = UserLoginResponse(user.id.toString, user.name.getOrElse("NoName"), roles.mkString(", "))
-              val responseJson = response.toJson.compactPrint
-              logger.info("GET /api/users/login - Success response",
-                "userId", user.id.toString,
-                "userName", user.name.getOrElse("NoName"),
-                "roleCount", roles.length,
-                "status", StatusCodes.OK.intValue,
-                "responseSize", responseJson.length)
-              HttpResponse(
-                status = StatusCodes.OK,
-                entity = HttpEntity(ContentTypes.`application/json`, responseJson)
-              )
-            }
+  private def listUsers(actor: Actor, query: Seq[(String, String)]): Future[HttpResponse] = {
+    val q = query.toMap
+    val page = q.getOrElse("page", "1").toIntOption.filter(_ > 0)
+    val limit = q.getOrElse("limit", "25").toIntOption.filter(n => n > 0 && n <= 100)
+    val role = q.get("role")
+    if (!actor.admin) Future.successful(denied)
+    else if (q.size != query.size || !q.keySet.subsetOf(Set("page", "limit", "role")) ||
+        role.exists(r => !r.matches("[A-Za-z0-9_-]{1,64}")) || page.isEmpty || limit.isEmpty)
+      Future.successful(invalid)
+    else users.page(role, limit.get, (page.get - 1L) * limit.get)
+      .map { rows =>
+        val results = rows.map { case (user, roles) => describe(Actor(user, roles)) }
+        json(StatusCodes.OK, JsArray(results.toVector))
+      }
+  }
 
-            onComplete(result) {
-              case Success(response) => complete(response)
-              case Failure(exception) =>
-                val errorStatus = exception match {
-                  case _: UserNotFoundException => StatusCodes.NotFound
-                  case _: UnauthorizedAccessException => StatusCodes.Unauthorized
-                  case _ => StatusCodes.InternalServerError
-                }
-                val errorMsg = exception.getMessage
-                logger.error("GET /api/users/login - Error response", 
-                  exception,
-                  "error", errorMsg,
-                  "status", errorStatus.intValue)
-                complete(HttpResponse(
-                  status = errorStatus,
-                  entity = HttpEntity(ContentTypes.`application/json`, Map("error" -> errorMsg).toJson.compactPrint)
-                ))
-            }
-
-          case _ =>
-            val errorMsg = "Missing or invalid Authorization header"
-            logger.error("GET /api/users/login - Unauthorized (Missing auth)",
-              "error", errorMsg,
-              "status", StatusCodes.Unauthorized.intValue)
-            complete(HttpResponse(
-              status = StatusCodes.Unauthorized,
-              entity = HttpEntity(ContentTypes.`application/json`, s"""{"error": "$errorMsg"}""")
-            ))
+  private def register(actor: Actor, body: String): Future[HttpResponse] = {
+    if (!actor.admin) return Future.successful(denied)
+    Try(body.parseJson.asJsObject.fields).toOption.flatMap { fields =>
+      fields.get("firebaseUid").collect {
+        case JsString(uid) if fields.size == 1 && uid.trim.nonEmpty && uid.length <= 128 && !uid.contains(0.toChar) => uid
+      }
+    } match {
+      case None => Future.successful(invalid)
+      case Some(uid) => users.findByFirebaseId(uid).flatMap {
+        case Some(_) => Future.successful(duplicate)
+        case None => lookup(uid).flatMap {
+          case None => Future.successful(missing)
+          case Some(profile) => users.register(uid, profile, actor.user.id.toString).map {
+            case None => duplicate
+            case Some(user) => created(s"/api/users/${user.id}", describe(Actor(user, Seq("HO"))))
+          }
         }
       }
     }
   }
 
-  def routes: Route = userLoginRoute
+  def routes: Route = cors(corsSettings) {
+    path("api" / "users" / "login") {
+      get { authenticated(login = true)(a => Future.successful(json(StatusCodes.OK, describe(a)))) }
+    } ~
+    path("api" / "users") {
+      parameterSeq { query =>
+        get { authenticated()(a => listUsers(a, query)) } ~
+        post { entity(as[String]) { body =>
+          authenticated()(a => if (query.nonEmpty) Future.successful(invalid) else register(a, body))
+        }}
+      }
+    } ~
+    path("api" / "users" / Segment) { raw =>
+      get { parameterSeq { query =>
+        authenticated() { actor =>
+          uuid(raw).filter(_ => query.isEmpty) match {
+            case None => Future.successful(invalid)
+            case Some(id) if !actor.permits(id) => Future.successful(denied)
+            case Some(id) => users.userById(id).flatMap {
+              case None => Future.successful(missing)
+              case Some(user) => resolve(user).map(a => json(StatusCodes.OK, describe(a)))
+            }
+          }
+        }
+      }}
+    }
+  }
 }

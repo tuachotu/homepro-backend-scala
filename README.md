@@ -72,22 +72,30 @@ com.tuachotu
 
 ---
 
+## Local onboarding checks
+
+With JDK 11 and sbt 1.10.1, run the following from the repository root.
+
+```bash
+sbt compile test "Test/runMain com.tuachotu.OnboardingTest"
+```
+
+The explicit test main runs Akka HTTP in process. Every run starts with an AD operator, two HO users and empty property storage. It supplies synthetic verified identities and repository results, registers another homeowner, checks subsequent login, and tests isolation, validation and conflicts. It requires no database, cloud credentials or running server. The initial build downloads dependencies.
+
+See [SPEC.md](SPEC.md) for contracts and [the task record](tasks/030-admin-onboarding.md) for verification limits.
+
 ## 🚀 Quick Start
 
 ### 1. Clone the Repository
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/tuachotu/homepro-backend-scala.git
 cd homepro-backend-scala
 ```
 
-### 2. Set Up PostgreSQL Database
+### 2. Use an isolated PostgreSQL database
 
-```bash
-# Create database and tables
-createdb homepro
-psql -d homepro -f schema.sql
-```
+Use an existing local HomePro test schema including notes, home ownership and the AD and HO roles. A preassigned administrator and two separate homeowner identities are needed for manual role checks. This repository does not ship a schema installer. Never point the collection at production.
 
 ### 3. Configure Environment Variables
 
@@ -124,7 +132,7 @@ sbt compile
 sbt run
 ```
 
-The server will start on `http://localhost:2101`
+The server will start on `http://localhost:2107`
 
 ---
 
@@ -148,7 +156,7 @@ database {
 }
 
 server {
-  port = 2101
+  port = 2107
 }
 
 firebase {
@@ -175,12 +183,9 @@ All tables support soft deletion with `deleted_at` timestamps.
 
 ## 🔌 API Endpoints
 
-### User Management
-- `GET /users` - List all users
-- `GET /users/{id}` - Get user by ID
-- `POST /users` - Create new user
-- `PUT /users/{id}` - Update user
-- `DELETE /users/{id}` - Soft delete user
+### Users and homes
+
+See [the onboarding API](SPEC.md) for GET and POST under `/api/users` and `/api/homes`, login and user detail. The companion collection is `HomePro_API.postman_collection.json` in `tuachotu/HomrProPostmanCollection`. Follow its local onboarding instructions for the administrator and homeowner tokens. Manual calls require a test Firebase project, permission to look up users and a writable test database.
 
 ### Support Requests
 - `GET /support-requests` - List support requests
@@ -189,10 +194,8 @@ All tables support soft deletion with `deleted_at` timestamps.
 - `PUT /support-requests/{id}/status` - Update request status
 - `PUT /support-requests/{id}/assign` - Assign expert
 
-### Role Management
-- `GET /roles` - List all roles
-- `POST /users/{id}/roles` - Assign role to user
-- `DELETE /users/{id}/roles/{roleId}` - Remove role from user
+### Role management
+Role assignments are managed outside the onboarding API.
 
 ---
 

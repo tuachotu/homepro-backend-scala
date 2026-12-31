@@ -120,4 +120,26 @@ object DatabaseConnection {
       case _ => // Do nothing for other data source types
     }
   }
+
+  // Serialize competing registrations or home creations for the same owner.
+  def lockedUpdate(key: String, sql: String, params: Any*)(implicit ec: ExecutionContext): Future[Int] =
+    withConnectionAsync { connection =>
+      connection.setAutoCommit(false)
+      try {
+        val rows = Using.Manager { use =>
+          val lock = use(connection.prepareStatement("SELECT pg_advisory_xact_lock(hashtext(?))"))
+          lock.setString(1, key)
+          use(lock.executeQuery()).next()
+          val statement = use(connection.prepareStatement(sql))
+          setParameters(statement, params*)
+          statement.executeUpdate()
+        }.get
+        connection.commit()
+        rows
+      } catch {
+        case e: Throwable =>
+          connection.rollback()
+          throw e
+      }
+    }
 }
