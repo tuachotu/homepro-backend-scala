@@ -11,10 +11,6 @@ import com.tuachotu.model.response.{AddHomeItemResponseProtocol}
 import com.tuachotu.util.{FirebaseAuthHandler, LoggerUtil, UnauthorizedAccessException, UserNotFoundException}
 import com.tuachotu.util.LoggerUtil.Logger
 import spray.json._
-import ch.megard.akka.http.cors.scaladsl.CorsDirectives._
-import ch.megard.akka.http.cors.scaladsl.settings.CorsSettings
-import ch.megard.akka.http.cors.scaladsl.model.HttpOriginMatcher
-import akka.http.scaladsl.model.headers.HttpOrigin
 
 import java.util.UUID
 import scala.concurrent.{ExecutionContext, Future}
@@ -35,17 +31,7 @@ class HomeItemController(private val access: AccountAccess,
   import AddHomeItemRequestJsonProtocol._
   import AddHomeItemResponseProtocol._
 
-  // Define CORS settings with allowed origins
-  val corsSettings: CorsSettings = CorsSettings.defaultSettings
-    .withAllowedOrigins(
-      HttpOriginMatcher(
-        HttpOrigin("http://localhost:3000"),
-        HttpOrigin("https://home-owners.tech")
-      )
-    )
-    .withAllowCredentials(true)
-
-  def createHomeItemRoute: Route = cors(corsSettings) {
+  def createHomeItemRoute: Route = ApiCors {
     path("api" / "homes" / JavaUUID / "items") { homeId =>
       post {
         entity(as[String]) { body =>
@@ -72,7 +58,7 @@ class HomeItemController(private val access: AccountAccess,
     }
   }
 
-  def deleteHomeItemRoute: Route = cors(corsSettings) {
+  def deleteHomeItemRoute: Route = ApiCors {
     path("api" / "homes" / JavaUUID / "items" / JavaUUID) { (homeId, itemId) =>
       delete {
         optionalHeaderValueByName("Authorization") {

@@ -121,6 +121,24 @@ object OnboardingTest {
         checks += 1
         json
       }
+      def browserLogin(origin: String, expected: StatusCode): Unit = {
+        import akka.http.scaladsl.model.headers.{HttpOrigin, Origin, RawHeader}
+        val response = await(handler(HttpRequest(uri = "/api/users/login", headers = List(
+          Origin(HttpOrigin(origin)), RawHeader("Authorization", "Bearer bob")))))
+        assert(response.status == expected)
+        val allowed = response.headers.filter(_.is("access-control-allow-origin")).map(_.value)
+        if (expected == StatusCodes.OK) {
+          assert(allowed == List(origin))
+          val body = await(response.entity.toStrict(5.seconds)).data.utf8String.parseJson.asJsObject
+          assert(body.fields("id") == JsString(bob.toString))
+          assert(body.fields("roleType") == JsString("HO"))
+        } else assert(allowed.isEmpty)
+        checks += 1
+      }
+      browserLogin("https://home-pro.tech", StatusCodes.OK)
+      browserLogin("https://home-owners.tech", StatusCodes.OK)
+      browserLogin("http://localhost:3000", StatusCodes.OK)
+      browserLogin("https://home-pro.tech.invalid", StatusCodes.Forbidden)
       request("", "users", 401)
       request("", "users/login", 401)
       request("invalid", "users/login", 401)

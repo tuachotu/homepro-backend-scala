@@ -11,10 +11,6 @@ import com.tuachotu.model.response.{HomeResponseProtocol, AddHomeResponseProtoco
 import com.tuachotu.util.{FirebaseAuthHandler, LoggerUtil, UnauthorizedAccessException, UserNotFoundException}
 import com.tuachotu.util.LoggerUtil.Logger
 import spray.json._
-import ch.megard.akka.http.cors.scaladsl.CorsDirectives._
-import ch.megard.akka.http.cors.scaladsl.settings.CorsSettings
-import ch.megard.akka.http.cors.scaladsl.model.HttpOriginMatcher
-import akka.http.scaladsl.model.headers.HttpOrigin
 
 import java.util.UUID
 import scala.concurrent.{ExecutionContext, Future}
@@ -36,16 +32,6 @@ class HomeController(private val access: AccountAccess, homeService: HomeService
   import AddHomeRequestJsonProtocol._
   import AddHomeResponseProtocol._
 
-  // Define CORS settings with allowed origins
-  val corsSettings: CorsSettings = CorsSettings.defaultSettings
-    .withAllowedOrigins(
-      HttpOriginMatcher(
-        HttpOrigin("http://localhost:3000"),
-        HttpOrigin("https://home-owners.tech")
-      )
-    )
-    .withAllowCredentials(true)
-
   private def parseHome(body: String, actor: UUID): Option[(UUID, AddHomeRequest)] =
     Try {
       val fields = body.parseJson.asJsObject.fields
@@ -60,7 +46,7 @@ class HomeController(private val access: AccountAccess, homeService: HomeService
       owner -> request
     }.toOption
 
-  def homesRoute: Route = cors(corsSettings) {
+  def homesRoute: Route = ApiCors {
     path("api" / "homes") {
       parameterSeq { query =>
         get {
@@ -93,7 +79,7 @@ class HomeController(private val access: AccountAccess, homeService: HomeService
     }
   }
 
-  def homeItemsRoute: Route = cors(corsSettings) {
+  def homeItemsRoute: Route = ApiCors {
     path("api" / "homes" / JavaUUID / "items") { homeId =>
       get {
         parameters("type".optional, "emergency".as[Boolean].optional,
@@ -112,7 +98,7 @@ class HomeController(private val access: AccountAccess, homeService: HomeService
     }
   }
 
-  def deleteHomeRoute: Route = cors(corsSettings) {
+  def deleteHomeRoute: Route = ApiCors {
     path("api" / "homes" / JavaUUID) { homeId =>
       delete {
         optionalHeaderValueByName("Authorization") {
