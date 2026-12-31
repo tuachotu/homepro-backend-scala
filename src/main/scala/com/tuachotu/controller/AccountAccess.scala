@@ -23,13 +23,14 @@ private[tuachotu] object AccountAccess {
     new AccountAccess(new UserService(new UserRepository()),
       new UserRoleService(new UserRoleRepository(), new RoleRepository()),
       token => FirebaseAuthHandler.validateTokenAsync(token).map(_.toOption),
-      uid => FirebaseAuthHandler.lookup(uid))
+      uid => FirebaseAuthHandler.lookup(uid), new HomeRepository())
 }
 
 private[tuachotu] class AccountAccess(
     val users: UserService, roles: UserRoleService,
     validate: String => Future[Option[Map[String, Any]]],
-    val lookup: String => Future[Option[Map[String, Any]]]
+    val lookup: String => Future[Option[Map[String, Any]]],
+    inventory: HomeRepository
 )(implicit ec: ExecutionContext) extends Directives {
   import AccountAccess.Actor
   import UserLoginResponseProtocol._
@@ -74,6 +75,18 @@ private[tuachotu] class AccountAccess(
         })
       case _ => complete(unauthorized)
     }
+
+  // Only for GET/POST inventory and photos. Mutations of existing resources
+  // continue to use the original membership checks.
+  def forInventory(actor: Actor, id: UUID, item: Boolean)(member: => Future[Boolean])
+      (run: => Future[HttpResponse]): Future[HttpResponse] = {
+    val allowed = if (actor.admin) inventory.inventoryTargetExists(id, item) else member
+    allowed.flatMap {
+      case true => run
+      case false if actor.admin => Future.successful(error(StatusCodes.NotFound, "Target not found"))
+      case false => Future.successful(denied)
+    }
+  }
 
   def forOwner(actor: Actor, id: UUID)(run: => Future[HttpResponse]): Future[HttpResponse] =
     if (!actor.permits(id)) Future.successful(denied)

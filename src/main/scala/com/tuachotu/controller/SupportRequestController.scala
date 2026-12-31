@@ -15,10 +15,6 @@ import spray.json._
 
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.{Failure, Success}
-import ch.megard.akka.http.cors.scaladsl.settings.CorsSettings
-import ch.megard.akka.http.cors.scaladsl.model.HttpOriginMatcher
-import akka.http.scaladsl.model.headers.HttpOrigin
-import ch.megard.akka.http.cors.scaladsl.CorsDirectives._
 import com.tuachotu.util.{FirebaseAuthHandler, LoggerUtil, UnauthorizedAccessException, UserNotFoundException}
 import com.tuachotu.model.response.CreateSupportRequestResponse
 import com.tuachotu.model.response.CreateSupportRequestResponseJsonProtocol._
@@ -41,17 +37,7 @@ class SupportRequestController()(implicit ec: ExecutionContext) {
   //TODO: Change to support request response
   //import UserLoginResponseProtocol._
 
-  // Define CORS settings with allowed origins
-  val corsSettings: CorsSettings = CorsSettings.defaultSettings
-    .withAllowedOrigins(
-      HttpOriginMatcher(
-        HttpOrigin("http://localhost:3000"),
-        HttpOrigin("https://home-owners.tech")
-      )
-    )
-    .withAllowCredentials(true)
-
-  def supportRequestRoute: Route = cors(corsSettings) {
+  def supportRequestRoute: Route = ApiCors {
     path("api" / "support-requests" ) {
       concat(
         post {

@@ -11,10 +11,6 @@ import com.tuachotu.model.response.NoteResponseProtocol
 import com.tuachotu.util.{FirebaseAuthHandler, LoggerUtil, UnauthorizedAccessException, UserNotFoundException}
 import com.tuachotu.util.LoggerUtil.Logger
 import spray.json._
-import ch.megard.akka.http.cors.scaladsl.CorsDirectives._
-import ch.megard.akka.http.cors.scaladsl.settings.CorsSettings
-import ch.megard.akka.http.cors.scaladsl.model.HttpOriginMatcher
-import akka.http.scaladsl.model.headers.HttpOrigin
 
 import java.util.UUID
 import scala.concurrent.{ExecutionContext, Future}
@@ -39,17 +35,7 @@ class NoteController()(implicit ec: ExecutionContext) {
   import UpdateNoteRequestJsonProtocol._
   import NoteResponseProtocol._
 
-  // Define CORS settings with allowed origins
-  val corsSettings: CorsSettings = CorsSettings.defaultSettings
-    .withAllowedOrigins(
-      HttpOriginMatcher(
-        HttpOrigin("http://localhost:3000"),
-        HttpOrigin("https://home-owners.tech")
-      )
-    )
-    .withAllowCredentials(true)
-
-  def createNoteRoute: Route = cors(corsSettings) {
+  def createNoteRoute: Route = ApiCors {
     path("api" / "notes") {
       post {
         optionalHeaderValueByName("Authorization") {
@@ -144,7 +130,7 @@ class NoteController()(implicit ec: ExecutionContext) {
     }
   }
 
-  def updateNoteRoute: Route = cors(corsSettings) {
+  def updateNoteRoute: Route = ApiCors {
     path("api" / "notes" / JavaUUID) { noteId =>
       put {
         optionalHeaderValueByName("Authorization") {
@@ -243,7 +229,7 @@ class NoteController()(implicit ec: ExecutionContext) {
     }
   }
 
-  def pinNoteRoute: Route = cors(corsSettings) {
+  def pinNoteRoute: Route = ApiCors {
     path("api" / "notes" / JavaUUID / "pin") { noteId =>
       post {
         optionalHeaderValueByName("Authorization") {
@@ -322,7 +308,7 @@ class NoteController()(implicit ec: ExecutionContext) {
     }
   }
 
-  def unpinNoteRoute: Route = cors(corsSettings) {
+  def unpinNoteRoute: Route = ApiCors {
     path("api" / "notes" / JavaUUID / "unpin") { noteId =>
       post {
         optionalHeaderValueByName("Authorization") {
@@ -401,7 +387,7 @@ class NoteController()(implicit ec: ExecutionContext) {
     }
   }
 
-  def deleteNoteRoute: Route = cors(corsSettings) {
+  def deleteNoteRoute: Route = ApiCors {
     path("api" / "notes" / JavaUUID) { noteId =>
       delete {
         optionalHeaderValueByName("Authorization") {
@@ -479,7 +465,7 @@ class NoteController()(implicit ec: ExecutionContext) {
     }
   }
 
-  def getNotesRoute: Route = cors(corsSettings) {
+  def getNotesRoute: Route = ApiCors {
     path("api" / "notes") {
       get {
         parameters("homeId".optional, "homeItemId".optional) { (homeIdParam, homeItemIdParam) =>

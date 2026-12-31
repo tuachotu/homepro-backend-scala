@@ -84,6 +84,13 @@ class HomeRepository()(implicit ec: ExecutionContext) {
       Timestamp.valueOf(home.createdAt), home.createdBy, Timestamp.valueOf(home.updatedAt),
       home.updatedBy.orNull, owner, owner).map(_ == 1)
 
+  def inventoryTargetExists(id: UUID, item: Boolean): Future[Boolean] = {
+    val sql = if (item)
+      "SELECT 1 FROM home_items i JOIN homes h ON h.id = i.home_id WHERE i.id = ?"
+    else "SELECT 1 FROM homes WHERE id = ?"
+    DatabaseConnection.executeQuerySingle(sql, id)(_ => true).map(_.isDefined)
+  }
+
   def checkUserHomeAccess(userId: UUID, homeId: UUID): Future[Option[String]] = {
     val sql = """
       SELECT role

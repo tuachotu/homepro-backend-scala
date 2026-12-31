@@ -10,10 +10,6 @@ import com.tuachotu.model.response.{PhotoResponseProtocol, PhotoUploadResponse, 
 import com.tuachotu.util.{FirebaseAuthHandler, LoggerUtil, UnauthorizedAccessException, UserNotFoundException}
 import com.tuachotu.util.LoggerUtil.Logger
 import spray.json._
-import ch.megard.akka.http.cors.scaladsl.CorsDirectives._
-import ch.megard.akka.http.cors.scaladsl.settings.CorsSettings
-import ch.megard.akka.http.cors.scaladsl.model.HttpOriginMatcher
-import akka.http.scaladsl.model.headers.HttpOrigin
 
 import java.util.UUID
 import scala.concurrent.{ExecutionContext, Future}
@@ -37,18 +33,8 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
   import UpdatePhotoPrimaryRequestJsonProtocol._
   import UpdatePhotoPrimaryResponseProtocol._
 
-  // Define CORS settings with allowed origins
-  val corsSettings: CorsSettings = CorsSettings.defaultSettings
-    .withAllowedOrigins(
-      HttpOriginMatcher(
-        HttpOrigin("http://localhost:3000"),
-        HttpOrigin("https://home-owners.tech")
-      )
-    )
-    .withAllowCredentials(true)
-
   // Authorize before any photo fetch, upload or signed URL generation.
-  private def withPhotoTarget(run: (UUID, Boolean, UUID) => Future[HttpResponse]): Route =
+  private def withPhotoTarget(run: (UUID, Boolean, AccountAccess.Actor) => Future[HttpResponse]): Route =
     parameterSeq { query =>
       access.authenticated() { actor =>
         val user = actor.user.id
@@ -58,18 +44,17 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
               case None => Future.successful(access.invalid)
               case Some(id) =>
                 val item = key == "homeItemId"
-                val allowed = if (item) photoRepository.checkUserOwnsPhotoViaHomeItem(id, user)
-                              else photoRepository.checkUserOwnsPhotoViaHome(id, user)
-                allowed.flatMap { granted =>
-                  if (granted) run(id, item, user) else Future.successful(access.denied)
-                }
+                access.forInventory(actor, id, item) {
+                  if (item) photoRepository.checkUserOwnsPhotoViaHomeItem(id, user)
+                  else photoRepository.checkUserOwnsPhotoViaHome(id, user)
+                }(run(id, item, actor))
             }
           case _ => Future.successful(access.invalid)
         }
       }
     }
 
-  def photosRoute: Route = cors(corsSettings) {
+  def photosRoute: Route = ApiCors {
     path("api" / "photos") {
       get {
         withPhotoTarget { (id, item, _) =>
@@ -80,13 +65,13 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
       } ~
       post {
         extractRequest { request =>
-          withPhotoTarget { (id, item, user) =>
+          withPhotoTarget { (id, item, actor) =>
             akka.http.scaladsl.unmarshalling.Unmarshal(request.entity).to[Multipart.FormData]
               .map(Some(_)).recover { case scala.util.control.NonFatal(_) => None }
               .flatMap {
                 case None => Future.successful(access.invalid)
                 case Some(form) =>
-                  processPhotoUpload(form, Option.when(item)(id), Option.unless(item)(id), user)
+                  processPhotoUpload(form, Option.when(item)(id), Option.unless(item)(id), actor)
                     .map(photo => access.created(s"/api/photos/${photo.id}", photo.toJson))
                     .recover { case _: IllegalArgumentException => access.invalid }
               }
@@ -96,7 +81,7 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
     }
   }
 
-  private def processPhotoUpload(formData: Multipart.FormData, homeItemIdOpt: Option[UUID], homeIdOpt: Option[UUID], userId: UUID): Future[PhotoUploadResponse] = {
+  private def processPhotoUpload(formData: Multipart.FormData, homeItemIdOpt: Option[UUID], homeIdOpt: Option[UUID], actor: AccountAccess.Actor): Future[PhotoUploadResponse] = {
     import akka.stream.scaladsl.Sink
 
     formData.parts.mapAsync(1) { part =>
@@ -116,35 +101,38 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
       }
     }.runWith(Sink.headOption).flatMap {
       case Some(Some((filename, contentType, data))) =>
+        require(filename.nonEmpty && !filename.exists(c => c == '/' || c == 92 || c.isControl))
+        val photoId = UUID.randomUUID()
+        // Keep the display name while avoiding replacement of a homeowner's object.
+        val storageName = if (actor.admin) photoId.toString else filename
         // Determine context for S3 key and database record
         val (contextId, s3Key, dbHomeId, dbHomeItemId) = (homeItemIdOpt, homeIdOpt) match {
           case (Some(homeItemId), None) =>
             // Upload to home item context
-            (homeItemId.toString, s"$homeItemId/$filename", None, Some(homeItemId))
+            (homeItemId.toString, s"$homeItemId/$storageName", None, Some(homeItemId))
           case (None, Some(homeId)) =>
             // Upload to home context
-            (homeId.toString, s"$homeId/$filename", Some(homeId), None)
+            (homeId.toString, s"$homeId/$storageName", Some(homeId), None)
           case _ =>
             throw new IllegalArgumentException("Exactly one of homeItemId or homeId must be provided")
         }
 
         for {
           // Upload to S3
-          _ <- s3Service.uploadFile(s3Key, data, Some(contentType))
+          _ <- upload(s3Key, data, contentType)
 
           // Create photo record in database
-          photoId = UUID.randomUUID()
           photo = com.tuachotu.model.db.Photo(
             id = photoId,
             homeId = dbHomeId, // Set when uploading to home
             homeItemId = dbHomeItemId, // Set when uploading to home item
             userId = None, // Don't set userId when homeId or homeItemId is set
-            s3Key = filename, // Store just filename as per context-based architecture
+            s3Key = storageName,
             fileName = Some(filename),
             contentType = Some(contentType),
             caption = None,
             isPrimary = false,
-            createdBy = Some(userId),
+            createdBy = Some(actor.user.id),
             createdAt = java.time.LocalDateTime.now()
           )
 
@@ -152,7 +140,7 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
           _ <- savePhotoToDatabase(photo)
 
           // Generate presigned URL for response
-          photoUrl <- s3Service.generatePresignedUrlForContext(contextId, filename)
+          photoUrl <- signed(contextId, storageName)
 
         } yield PhotoUploadResponse(
           id = photoId.toString,
@@ -169,7 +157,13 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
     }
   }
 
-  private def savePhotoToDatabase(photo: com.tuachotu.model.db.Photo): Future[Unit] = {
+  protected def upload(key: String, bytes: Array[Byte], mime: String): Future[Unit] =
+    s3Service.uploadFile(key, bytes, Some(mime))
+
+  protected def signed(context: String, key: String): Future[String] =
+    s3Service.generatePresignedUrlForContext(context, key)
+
+  protected def savePhotoToDatabase(photo: com.tuachotu.model.db.Photo): Future[Unit] = {
     val sql = """
       INSERT INTO photos (id, home_id, home_item_id, user_id, s3_key, file_name, content_type, 
                          caption, is_primary, created_by, created_at) 
@@ -201,7 +195,7 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
     }
   }
 
-  def deletePhotoRoute: Route = cors(corsSettings) {
+  def deletePhotoRoute: Route = ApiCors {
     path("api" / "photos" / JavaUUID) { photoId =>
       delete {
         optionalHeaderValueByName("Authorization") {
@@ -280,7 +274,7 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
     }
   }
 
-  def updatePhotoPrimaryRoute: Route = cors(corsSettings) {
+  def updatePhotoPrimaryRoute: Route = ApiCors {
     path("api" / "photos" / JavaUUID / "primary") { photoId =>
       patch {
         optionalHeaderValueByName("Authorization") {
