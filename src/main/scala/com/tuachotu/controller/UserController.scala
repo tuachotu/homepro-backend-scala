@@ -6,25 +6,12 @@ import akka.http.scaladsl.model._
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.Try
 import spray.json._
-import ch.megard.akka.http.cors.scaladsl.settings.CorsSettings
-import ch.megard.akka.http.cors.scaladsl.model.HttpOriginMatcher
-import akka.http.scaladsl.model.headers.HttpOrigin
-import ch.megard.akka.http.cors.scaladsl.CorsDirectives._
 
 
 class UserController(private val access: AccountAccess)(implicit ec: ExecutionContext) {
   def this()(implicit ec: ExecutionContext) = this(AccountAccess.live)
   import access.{authenticated, created, denied, describe, duplicate, invalid, json, lookup, missing, resolve, users, uuid}
   import AccountAccess.Actor
-
-  val corsSettings: CorsSettings = CorsSettings.defaultSettings
-    .withAllowedOrigins(
-      HttpOriginMatcher(
-        HttpOrigin("http://localhost:3000"),
-        HttpOrigin("https://home-owners.tech")
-      )
-    )
-    .withAllowCredentials(true)
 
   private def listUsers(actor: Actor, query: Seq[(String, String)]): Future[HttpResponse] = {
     val q = query.toMap
@@ -63,7 +50,7 @@ class UserController(private val access: AccountAccess)(implicit ec: ExecutionCo
     }
   }
 
-  def routes: Route = cors(corsSettings) {
+  def routes: Route = ApiCors {
     path("api" / "users" / "login") {
       get {
         authenticated(onMissingUser = access.error(StatusCodes.Forbidden, "User is not registered.")) { actor =>

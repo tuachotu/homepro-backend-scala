@@ -10,10 +10,6 @@ import com.tuachotu.model.response.{PhotoResponseProtocol, PhotoUploadResponse, 
 import com.tuachotu.util.{FirebaseAuthHandler, LoggerUtil, UnauthorizedAccessException, UserNotFoundException}
 import com.tuachotu.util.LoggerUtil.Logger
 import spray.json._
-import ch.megard.akka.http.cors.scaladsl.CorsDirectives._
-import ch.megard.akka.http.cors.scaladsl.settings.CorsSettings
-import ch.megard.akka.http.cors.scaladsl.model.HttpOriginMatcher
-import akka.http.scaladsl.model.headers.HttpOrigin
 
 import java.util.UUID
 import scala.concurrent.{ExecutionContext, Future}
@@ -37,16 +33,6 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
   import UpdatePhotoPrimaryRequestJsonProtocol._
   import UpdatePhotoPrimaryResponseProtocol._
 
-  // Define CORS settings with allowed origins
-  val corsSettings: CorsSettings = CorsSettings.defaultSettings
-    .withAllowedOrigins(
-      HttpOriginMatcher(
-        HttpOrigin("http://localhost:3000"),
-        HttpOrigin("https://home-owners.tech")
-      )
-    )
-    .withAllowCredentials(true)
-
   // Authorize before any photo fetch, upload or signed URL generation.
   private def withPhotoTarget(run: (UUID, Boolean, AccountAccess.Actor) => Future[HttpResponse]): Route =
     parameterSeq { query =>
@@ -68,7 +54,7 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
       }
     }
 
-  def photosRoute: Route = cors(corsSettings) {
+  def photosRoute: Route = ApiCors {
     path("api" / "photos") {
       get {
         withPhotoTarget { (id, item, _) =>
@@ -209,7 +195,7 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
     }
   }
 
-  def deletePhotoRoute: Route = cors(corsSettings) {
+  def deletePhotoRoute: Route = ApiCors {
     path("api" / "photos" / JavaUUID) { photoId =>
       delete {
         optionalHeaderValueByName("Authorization") {
@@ -288,7 +274,7 @@ class PhotoController(private val access: AccountAccess, photoRepository: PhotoR
     }
   }
 
-  def updatePhotoPrimaryRoute: Route = cors(corsSettings) {
+  def updatePhotoPrimaryRoute: Route = ApiCors {
     path("api" / "photos" / JavaUUID / "primary") { photoId =>
       patch {
         optionalHeaderValueByName("Authorization") {
