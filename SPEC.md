@@ -29,8 +29,20 @@ The creation response includes id, name, optional address, isPrimary, createdAt 
 
 ## Authorization and errors
 
-Only active application assignments grant AD access. User-supplied roles and creator fields are rejected. Item and home photo reads and uploads check ownership before storage access. Photo uploads return 201 and Location /api/photos/{id}. Existing inventory, deletion and support permissions remain unchanged. AD does not implicitly grant access to those operations.
+Only active application assignments grant AD access. User-supplied roles and creator fields are rejected. Inventory and photos follow the permissions below. Support and deletion permissions remain unchanged.
 
 Errors on the user and home collection routes use a JSON error string such as `{"error":"Forbidden"}`. Invalid bodies, IDs, duplicate or unknown query parameters and invalid limits return 400. Missing or invalid bearer tokens return 401. Authenticated callers lacking permission receive 403 before cross-owner lookup. Missing users and unavailable Firebase targets return 404. Duplicate registrations and second homes return 409. Unexpected service failures return 500 without internal exception details.
 
 GET login is read-only. Missing or invalid tokens return 401. A valid Firebase token with no active application user, including a soft-deleted account, returns 403 with `{"error":"User is not registered."}`. Login never creates a user or assigns a role. Only an administrator can register a new homeowner using POST /api/users. Repeating login after registration returns the same application ID.
+
+## Inventory and photos
+
+An active AD or a member of the parent home may use these routes. Missing authentication returns 401, denied access 403, and a missing target for AD returns 404. The actor supplies no role, owner or creator in the body. The server records the authenticated creator.
+
+| Resource | GET (200) | POST (201 with Location) |
+| --- | --- | --- |
+| `/api/homes/{homeId}/items` | Array with id, name, type, is_emergency, data and counts. Optional type, emergency, limit (1–100, default 50) and offset (default 0). | JSON such as `{"name":"Pump","itemType":"appliance","isEmergency":false,"data":"{}"}`. The optional data string encodes a JSON object. Returns id and homeId. |
+| `/api/photos?homeId={homeId}` | Photo array including id, file_name and signed url | Multipart file field `photo`. Returns id, fileName and photoUrl. |
+| `/api/photos?homeItemId={itemId}` | Same fields for the item | Same form, also returns homeItemId. |
+
+Supply exactly one photo selector. An invalid selector or malformed item body returns 400. Keep signed URLs private. AD uploads retain the original file name for display and use the photo UUID under the target prefix for storage to prevent same-name replacement.

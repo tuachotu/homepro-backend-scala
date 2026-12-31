@@ -376,3 +376,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ---
 
 *Built with ❤️ using Scala 3 and Akka HTTP*
+
+## Administrator inventory access
+
+An active AD can list and create inventory and photos for existing homes. See the [API contracts](SPEC.md) and [authorization decision](decisions/032-inventory.md). Start with the local bucket settings above. Run the isolated checks with `sbt compile test "Test/runMain com.tuachotu.OnboardingTest" "Test/runMain com.tuachotu.PhotoBucketTest"`. The fixtures replace authentication, persistence and photo transfers.

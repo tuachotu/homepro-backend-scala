@@ -48,7 +48,12 @@ object OnboardingTest {
       val roles = new UserRoleService(new UserRoleRepository(), new RoleRepository()) {
         override def getRoleNamesByUserId(id: UUID) = Future.successful(Seq(if (id == operator) assigned else role(id)))
       }
+      val inventoryItem = UUID.randomUUID()
       val homes = new HomeRepository() {
+        override def inventoryTargetExists(id: UUID, item: Boolean) =
+          Future.successful(if (item) id == inventoryItem else properties.values.exists(_.id == id))
+        override def checkUserHomeAccess(user: UUID, home: UUID) =
+          Future.successful(Option.when(properties.get(user).exists(_.id == home))("owner"))
         override def createOwnedHome(home: Home, owner: UUID) =
           Future.successful(properties.putIfAbsent(owner, home).isEmpty)
         override def findHomesByUserId(id: UUID) =
@@ -62,9 +67,10 @@ object OnboardingTest {
           case "oversize" => Future.successful(Some(Map("phone_number" -> "1".repeat(16))))
           case "unavailable" => Future.failed(new RuntimeException("private error details"))
           case _ => Future.successful(None)
-        })
-      val inventoryItem = UUID.randomUUID()
+        }, homes)
+      var stored = Option.empty[Photo]
       val photoRecords = new PhotoRepository() {
+        override def findPhotoById(id: UUID) = Future.successful(stored.filter(_.id == id))
         override def checkUserOwnsPhotoViaHome(id: UUID, user: UUID) =
           Future.successful(properties.get(user).exists(_.id == id))
         override def checkUserOwnsPhotoViaHomeItem(id: UUID, user: UUID) =
@@ -73,9 +79,30 @@ object OnboardingTest {
         override def findPhotosByHomeItemId(id: UUID) = Future.successful(Nil)
       }
       implicit val materializer: akka.stream.Materializer = akka.stream.Materializer(system)
+      var creator = Option.empty[UUID]
+      val items = new HomeItemRepository() {
+        override def createHomeItem(row: HomeItem) = {
+          creator = row.createdBy
+          Future.successful(row)
+        }
+        override def findItemsByHomeId(id: UUID, kind: Option[String], emergency: Option[Boolean],
+            limit: Int, offset: Int) = Future.successful(Nil)
+      }
+      val photos = new PhotoController(access, photoRecords) {
+        override protected def upload(key: String, bytes: Array[Byte], mime: String) = {
+          require(bytes.sameElements(Array[Byte](1, 2)))
+          Future.successful(())
+        }
+        override protected def signed(context: String, key: String) = Future.successful("test")
+        override protected def savePhotoToDatabase(photo: Photo) = {
+          stored = Some(photo)
+          Future.successful(())
+        }
+      }
       val handler = Route.toFunction(new UserController(access).routes ~
-        new HomeController(access, new HomeService(homes)).routes ~
-        new PhotoController(access, photoRecords).routes)
+        new HomeController(access, new HomeService(homes), items).routes ~
+        new HomeItemController(access, new HomeService(homes), items).routes ~
+        photos.routes)
       var checks = 0
       def request(token: String, path: String, expected: Int, body: String = ""): JsValue = {
         val headers = if (token.isEmpty) Nil else List(
@@ -160,7 +187,42 @@ object OnboardingTest {
       val own = request("bob", s"homes?userId=$bob", 200)
       assert(own.compactPrint.contains("Garden") && !own.compactPrint.contains("Cabin"))
       assert(request("operator", s"homes?userId=$bob", 200) == own)
+      // DELETE still requires home membership, including for the AD creator.
+      assert(!await(new HomeService(homes).checkUserAccess(operator, properties(bob).id)))
+      val deleteGuard = new PhotoService(photoRecords, new S3Service() {
+        override def deleteFile(key: String) = Future.failed(new AssertionError("unexpected S3 delete"))
+      })
+      val inventory = s"homes/${properties(bob).id}/items"
+      val payload = """{"name":"Pump","itemType":"appliance","isEmergency":false,"data":"{}"}"""
+      request("", inventory, 401)
+      request("alice", inventory, 403)
+      request("alice", inventory, 403, payload)
+      request("operator", inventory, 200)
+      request("operator", inventory + "?limit=0", 400)
+      request("operator", inventory, 400, payload.replace("appliance", "bad"))
+      request("operator", inventory, 400, payload.dropRight(1) + ""","role":"AD"}""")
+      request("operator", s"homes/${UUID.randomUUID()}/items", 404, payload)
+      request("operator", inventory, 201, payload)
+      assert(creator.contains(operator))
+      request("bob", inventory, 201, payload)
+      assert(creator.contains(bob))
+      request("operator", s"photos?homeItemId=${UUID.randomUUID()}", 404, "{}")
       for (path <- List(s"photos?homeItemId=$inventoryItem", s"photos?homeId=${properties(bob).id}")) {
+        val form = Multipart.FormData(Multipart.FormData.BodyPart("photo",
+          HttpEntity(ContentTypes.NoContentType, Array[Byte](1, 2)), Map("filename" -> "pump.jpg")))
+        val upload = HttpRequest(HttpMethods.POST, uri = "/api/" + path,
+          headers = List(akka.http.scaladsl.model.headers.RawHeader("Authorization", "Bearer operator")),
+          entity = form.toEntity())
+        val response = await(handler(upload))
+        assert(response.status == StatusCodes.Created, response.toString)
+        val row = stored.get
+        assert(await(deleteGuard.deletePhoto(row.id, operator).failed).getMessage.contains("access denied"))
+        assert(row.createdBy.contains(operator) && row.fileName.contains("pump.jpg"))
+        assert(row.s3Key == row.id.toString && row.homeItemId.orElse(row.homeId).get.toString == path.split("=").last)
+        assert(response.headers.exists(_.value == s"/api/photos/${row.id}"))
+        checks += 1
+        request("operator", path, 200)
+        request("operator", path, 400, "{}")
         assert(request("bob", path, 200) == JsArray())
         request("alice", path, 403)
         request("alice", path, 403, "{}")
