@@ -376,3 +376,9 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ---
 
 *Built with ❤️ using Scala 3 and Akka HTTP*
+
+## Home statistics
+
+GET /api/homes?userId={userId} includes stats.total_observations for every authorized home. This integer counts existing home_items rows of type observation, including emergency observations. It is zero for empty homes. The inclusive total_items stays compatible with existing clients. For 25 items including three observations, display 22 inventory items and three observations.
+
+Compare the count with all pages of GET /api/homes/{homeId}/items?type=observation for the same authorized home. Verify another homeowner cannot access the records. The existing item and photo APIs, access checks and database schema remain in use.

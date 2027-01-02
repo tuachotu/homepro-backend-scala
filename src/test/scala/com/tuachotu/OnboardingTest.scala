@@ -52,7 +52,7 @@ object OnboardingTest {
         override def createOwnedHome(home: Home, owner: UUID) =
           Future.successful(properties.putIfAbsent(owner, home).isEmpty)
         override def findHomesByUserId(id: UUID) =
-          Future.successful(properties.get(id).map(h => HomeWithOwnership(h, "owner", 0, 0, 0, 0)).toList)
+          Future.successful(properties.get(id).map(h => HomeWithOwnership(h, "owner", if (id == bob) 3 else 0, if (id == bob) 1 else 0, 0, 0, 0)).toList)
       }
       val access = new AccountAccess(new UserService(records), roles,
         token => Future.successful(Option.when(token != "invalid")(
@@ -158,6 +158,10 @@ object OnboardingTest {
       request("alice", "homes?userId=bad", 400)
       request("alice", s"homes?userId=$alice&userId=$bob", 400)
       val own = request("bob", s"homes?userId=$bob", 200)
+      def stats(value: JsValue) = value.asInstanceOf[JsArray].elements.head.asJsObject.fields("stats").asJsObject.fields
+      assert(stats(own)("total_observations") == JsNumber(1))
+      assert(stats(own)("total_items") == JsNumber(3))
+      assert(stats(request("alice", s"homes?userId=$alice", 200))("total_observations") == JsNumber(0))
       assert(own.compactPrint.contains("Garden") && !own.compactPrint.contains("Cabin"))
       assert(request("operator", s"homes?userId=$bob", 200) == own)
       for (path <- List(s"photos?homeItemId=$inventoryItem", s"photos?homeId=${properties(bob).id}")) {

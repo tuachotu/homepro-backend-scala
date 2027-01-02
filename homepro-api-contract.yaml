@@ -164,6 +164,7 @@ paths:
                   updated_at: "2025-08-07T15:30:00"
                   stats:
                     total_items: 25
+                    total_observations: 3
                     total_photos: 48
                     emergency_items: 3
                     total_notes: 12
@@ -1690,10 +1691,16 @@ components:
       type: object
       required:
         - total_items
+        - total_observations
         - total_photos
         - emergency_items
         - total_notes
       properties:
+        total_observations:
+          type: integer
+          minimum: 0
+          description: Observation rows included in total_items
+          example: 3
         total_items:
           type: integer
           minimum: 0
@@ -2520,6 +2527,7 @@ components:
         updated_at: "2025-08-07T15:30:00"
         stats:
           total_items: 25
+          total_observations: 3
           total_photos: 48
           emergency_items: 3
 
