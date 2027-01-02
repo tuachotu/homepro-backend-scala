@@ -85,6 +85,7 @@ class HomeService(
       updated_at = home.updatedAt.format(dateFormatter),
       stats = HomeStatsResponse(
         total_items = homeWithOwnership.totalItems,
+        total_observations = homeWithOwnership.totalObservations,
         total_photos = homeWithOwnership.totalPhotos,
         emergency_items = homeWithOwnership.emergencyItems,
         total_notes = homeWithOwnership.totalNotes

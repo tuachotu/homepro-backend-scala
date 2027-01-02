@@ -34,3 +34,9 @@ Only active application assignments grant AD access. User-supplied roles and cre
 Errors on the user and home collection routes use a JSON error string such as `{"error":"Forbidden"}`. Invalid bodies, IDs, duplicate or unknown query parameters and invalid limits return 400. Missing or invalid bearer tokens return 401. Authenticated callers lacking permission receive 403 before cross-owner lookup. Missing users and unavailable Firebase targets return 404. Duplicate registrations and second homes return 409. Unexpected service failures return 500 without internal exception details.
 
 GET login is read-only. Missing or invalid tokens return 401. A valid Firebase token with no active application user, including a soft-deleted account, returns 403 with `{"error":"User is not registered."}`. Login never creates a user or assigns a role. Only an administrator can register a new homeowner using POST /api/users. Repeating login after registration returns the same application ID.
+
+## Home statistics
+
+GET /api/homes?userId={userId} includes stats.total_observations for every authorized home. This integer counts existing home_items rows of type observation, including emergency observations. It is zero for empty homes. The inclusive total_items stays compatible with existing clients. For 25 items including three observations, display 22 inventory items and three observations.
+
+Compare the count with all pages of GET /api/homes/{homeId}/items?type=observation for the same authorized home. Verify another homeowner cannot access the records. The existing item and photo APIs, access checks and database schema remain in use.

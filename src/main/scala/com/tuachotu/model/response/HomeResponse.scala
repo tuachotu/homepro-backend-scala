@@ -4,6 +4,7 @@ import spray.json._
 
 case class HomeStatsResponse(
   total_items: Int,
+  total_observations: Int,
   total_photos: Int,
   emergency_items: Int,
   total_notes: Int
@@ -32,7 +33,7 @@ case class HomeItemResponse(
 )
 
 object HomeResponseProtocol extends DefaultJsonProtocol {
-  implicit val homeStatsResponseFormat: RootJsonFormat[HomeStatsResponse] = jsonFormat4(HomeStatsResponse.apply)
+  implicit val homeStatsResponseFormat: RootJsonFormat[HomeStatsResponse] = jsonFormat5(HomeStatsResponse.apply)
   implicit val homeResponseFormat: RootJsonFormat[HomeResponse] = jsonFormat7(HomeResponse.apply)
   
   // Custom JSON format for Map[String, Any] to handle JSONB data

@@ -62,6 +62,7 @@ case class HomeWithOwnership(
   home: Home,
   userRole: String,
   totalItems: Int,
+  totalObservations: Int,
   totalPhotos: Int,
   emergencyItems: Int,
   totalNotes: Int

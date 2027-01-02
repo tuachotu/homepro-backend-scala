@@ -116,7 +116,7 @@ class HomeItemRepository()(implicit ec: ExecutionContext) {
     
     val filters = scala.collection.mutable.ListBuffer[String]()
     
-    itemType.foreach(_ => filters += "AND hi.type = ?")
+    itemType.foreach(_ => filters += "AND hi.type::text = ?")
     emergency.foreach(_ => filters += "AND hi.is_emergency = ?")
     
     baseQuery + filters.mkString(" ") + " ORDER BY hi.is_emergency DESC, hi.created_at DESC LIMIT ? OFFSET ?"
@@ -163,6 +163,7 @@ class HomeItemRepository()(implicit ec: ExecutionContext) {
     val sql = """
       SELECT
         COUNT(*) as total_items,
+        COUNT(*) FILTER (WHERE type = 'observation') as total_observations,
         COUNT(CASE WHEN is_emergency THEN 1 END) as emergency_items,
         COALESCE(photo_stats.total_photos, 0) as total_photos,
         COALESCE(note_stats.total_notes, 0) as total_notes
@@ -189,11 +190,12 @@ class HomeItemRepository()(implicit ec: ExecutionContext) {
     DatabaseConnection.executeQuerySingle(sql, homeId, homeId, homeId, homeId, homeId)(rs =>
       HomeStatsResponse(
         total_items = rs.getInt("total_items"),
+        total_observations = rs.getInt("total_observations"),
         total_photos = rs.getInt("total_photos"),
         emergency_items = rs.getInt("emergency_items"),
         total_notes = rs.getInt("total_notes")
       )
-    ).map(_.getOrElse(HomeStatsResponse(0, 0, 0, 0)))
+    ).map(_.getOrElse(HomeStatsResponse(0, 0, 0, 0, 0)))
   }
 
   def deletePhotosByHomeItemId(homeItemId: UUID): Future[Unit] = {

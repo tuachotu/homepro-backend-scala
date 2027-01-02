@@ -20,6 +20,7 @@ class HomeRepository()(implicit ec: ExecutionContext) {
         h.id, h.address, h.name, h.is_primary, h.metadata, h.created_at, h.created_by, h.updated_at, h.updated_by,
         ho.role,
         COALESCE(item_stats.total_items, 0) as total_items,
+        COALESCE(item_stats.total_observations, 0) as total_observations,
         COALESCE(photo_stats.total_photos, 0) as total_photos,
         COALESCE(item_stats.emergency_items, 0) as emergency_items,
         COALESCE(note_stats.total_notes, 0) as total_notes
@@ -29,17 +30,18 @@ class HomeRepository()(implicit ec: ExecutionContext) {
         SELECT
           home_id,
           COUNT(*) as total_items,
+          COUNT(*) FILTER (WHERE type = 'observation') as total_observations,
           COUNT(CASE WHEN is_emergency THEN 1 END) as emergency_items
         FROM home_items
         GROUP BY home_id
       ) item_stats ON h.id = item_stats.home_id
       LEFT JOIN (
         SELECT
-          home_id,
+          CASE WHEN p.home_item_id IS NULL THEN p.home_id ELSE hi.home_id END AS home_id,
           COUNT(*) as total_photos
-        FROM photos
-        WHERE home_id IS NOT NULL
-        GROUP BY home_id
+        FROM photos p
+        LEFT JOIN home_items hi ON hi.id = p.home_item_id
+        GROUP BY 1
       ) photo_stats ON h.id = photo_stats.home_id
       LEFT JOIN (
         SELECT
@@ -179,6 +181,7 @@ class HomeRepository()(implicit ec: ExecutionContext) {
       home = home,
       userRole = rs.getString("role"),
       totalItems = rs.getInt("total_items"),
+      totalObservations = rs.getInt("total_observations"),
       totalPhotos = rs.getInt("total_photos"),
       emergencyItems = rs.getInt("emergency_items"),
       totalNotes = rs.getInt("total_notes")
