@@ -37,11 +37,11 @@ class HomeRepository()(implicit ec: ExecutionContext) {
       ) item_stats ON h.id = item_stats.home_id
       LEFT JOIN (
         SELECT
-          home_id,
+          CASE WHEN p.home_item_id IS NULL THEN p.home_id ELSE hi.home_id END AS home_id,
           COUNT(*) as total_photos
-        FROM photos
-        WHERE home_id IS NOT NULL
-        GROUP BY home_id
+        FROM photos p
+        LEFT JOIN home_items hi ON hi.id = p.home_item_id
+        GROUP BY 1
       ) photo_stats ON h.id = photo_stats.home_id
       LEFT JOIN (
         SELECT

@@ -26,8 +26,8 @@ class PhotoRepository()(implicit ec: ExecutionContext) {
       FROM photos p
       LEFT JOIN home_items hi ON p.home_item_id = hi.id
       LEFT JOIN users u ON p.created_by = u.id
-      WHERE p.home_id = ?
-      ORDER BY p.is_primary DESC, p.created_at DESC
+      WHERE CASE WHEN p.home_item_id IS NULL THEN p.home_id ELSE hi.home_id END = ?
+      ORDER BY p.is_primary DESC, p.created_at DESC, p.id
     """
 
     DatabaseConnection.executeQuery(sql, homeId)(extractPhotoWithDetails)
